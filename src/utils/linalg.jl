@@ -1,4 +1,37 @@
 """
+    GPUSparseMatrix
+
+Union of the sparse formats that CoolPDLP implements with its own kernels.
+"""
+const GPUSparseMatrix = Union{GPUSparseMatrixCOO, GPUSparseMatrixCSR, GPUSparseMatrixELL}
+
+# The formats are not wrappers around another array: say so, so that packages walking the
+# wrapper chain (e.g. Reactant's `ancestor`) do not have to guess, and warn.
+Adapt.parent_type(::Type{M}) where {M <: GPUSparseMatrix} = M
+
+# The formats implement `sparse_mul!`, and `mul!` forwards to it with exactly the signatures of
+# `sparse_mul!`: a broader one would be ambiguous with LinearAlgebra's generic `mul!`, and would
+# also catch the products with mismatched storage that this generic `mul!` used to serve.
+for (M, AV) in (
+        (:GPUSparseMatrixCOO, :(GPUSparseMatrixCOO{T, Ti, V})),
+        (:GPUSparseMatrixCSR, :(GPUSparseMatrixCSR{T, Ti, V})),
+        (:GPUSparseMatrixELL, :(GPUSparseMatrixELL{T, Ti})),
+    )
+    @eval begin
+        function LinearAlgebra.mul!(
+                c::V, A::$AV, b::V, α::Number, β::Number
+            ) where {T <: Number, Ti, V <: DenseVector{T}}
+            return sparse_mul!(c, A, b, α, β)
+        end
+        function LinearAlgebra.mul!(
+                c::DenseMatrix{T}, A::$M{T}, b::DenseMatrix{T}, α::Number, β::Number
+            ) where {T <: Number}
+            return sparse_mul!(c, A, b, α, β)
+        end
+    end
+end
+
+"""
     sametype_transpose(A::AbstractMatrix)
 
 Return a matrix of the same type of `A` containing `transpose(A)` (as opposed to a `Transpose{...}` wrapper).
@@ -218,7 +251,32 @@ function qr_keep(cols::AbstractVector{<:Integer}, A::AbstractMatrix, maxn::Integ
     return cols[F.p[1:r]], F
 end
 
+@inline _power_term(x, p) = iszero(x) ? zero(x) : abs(x)^p
+
+"""
+    column_power_sum(A, j, p)
+
+Return `sum_i |A[i, j]|^p`. Zero entries are treated as contributing `0` (not `0^0 = 1`),
+so the sparse and dense cases are aligned.
+"""
+column_power_sum(A::AbstractMatrix, j::Integer, p) =
+    sum(x -> _power_term(x, p), view(A, :, j); init = zero(eltype(A)))
+column_power_sum(A::SparseMatrixCSC, j::Integer, p) =
+    sum(x -> _power_term(x, p), view(nonzeros(A), nzrange(A, j)); init = zero(eltype(A)))
+
 mynnz(A::AbstractSparseMatrix) = nnz(A)
 mynnz(A::AbstractMatrix) = prod(size(A))
 
 indtype(::AbstractSparseMatrix{T, Ti}) where {T, Ti} = Ti
+
+"""
+    sparse_mul!(c, A, b, α, β)
+    sparse_mul!(c::AbstractMatrix, A, b::AbstractMatrix, α, β; workgroupsize = nothing)
+
+Kernel-launching body of `mul!` for the formats in [`GPUSparseMatrix`](@ref). Kept separate so
+that the Reactant extension's overlay of `mul!` can reach it without calling `mul!` again.
+
+For a batch of vectors, `workgroupsize` is passed on to the kernel launch, where `nothing` lets
+KernelAbstractions choose it.
+"""
+function sparse_mul! end

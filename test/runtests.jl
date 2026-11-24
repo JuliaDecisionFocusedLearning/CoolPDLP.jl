@@ -5,16 +5,27 @@ using Preferences: set_preferences!
 set_preferences!("CoolPDLP", "default_codegen_level" => "min")
 
 GROUP = get(ENV, "COOLPDLP_TEST_GROUP", nothing)
+# the package defaults to "disable" (what users get): the tests check stability, except on
+# OpenCL and in the Perf group, whose allocation counts must match what users get (the
+# "error" wrappers change inlining and can make hot loops allocate)
+set_preferences!(
+    "CoolPDLP",
+    "dispatch_doctor_mode" => (GROUP in ("OpenCL", "Perf") ? "disable" : "error");
+    force = true
+)
 
 # a GPU backend and the preferences it needs must be in place before anything loads CoolPDLP
+# Reactant is added only where it is used: it does not support KernelAbstractions 0.10 yet
+# (https://github.com/EnzymeAD/Reactant.jl/pull/3581), so it holds back the packages that do
 if GROUP == "cuda"
     Pkg.add(["CUDA", "cuSPARSE"])
 elseif GROUP == "metal"
     Pkg.add("Metal")
+elseif GROUP == "Reactant"
+    # Reactant compiles KernelAbstractions kernels through CUDA.jl, on any backend
+    Pkg.add(["CUDA", "Reactant"])
 elseif GROUP == "OpenCL"
-    # without a bound, the resolver keeps a recent Atomix and falls back to the broken OpenCL v0.9
-    Pkg.add(name = "OpenCL", version = "0.10")
-    set_preferences!("CoolPDLP", "dispatch_doctor_mode" => "disable")
+    Pkg.add(name = "OpenCL", version = "1")
 end
 
 # every test file draws on the same fixtures: defining them once here rather than in each
@@ -76,6 +87,11 @@ include("fixtures.jl")
     if GROUP == "OpenCL"
         @testset verbose = true "OpenCL" begin
             include("gpu/opencl/runtests.jl")
+        end
+    end
+    if GROUP == "Reactant"
+        @testset verbose = true "Reactant" begin
+            include("gpu/reactant/runtests.jl")
         end
     end
 end

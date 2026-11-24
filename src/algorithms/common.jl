@@ -72,7 +72,7 @@ end
         # termination
         termination_reltol = 1.0e-4,
         max_kkt_passes = 10^5,
-        time_limit = 100.0,
+        time_limit = Inf,
         # run after an OPTIMAL solve; a non-OPTIMAL status is a no-op
         crossover::SpiralCrossover{T} = SpiralCrossover{T}(),
     )
@@ -106,7 +106,7 @@ function Algorithm{A}(
         # termination
         termination_reltol = 1.0e-4,
         max_kkt_passes = 10^5,
-        time_limit = 100.0,
+        time_limit = Inf,
         crossover::SpiralCrossover{T} = SpiralCrossover{T}(),
     ) where {A, T, Ti, M, B}
 
@@ -133,12 +133,12 @@ function Algorithm{A}(
     generic = GenericParameters(;
         show_progress,
         check_every,
-        record_error_history
+        record_error_history,
+        time_limit
     )
     termination = TerminationParameters(;
         termination_reltol = _T(termination_reltol),
         max_kkt_passes,
-        time_limit
     )
 
     return Algorithm{A}(
@@ -250,7 +250,7 @@ function solve(
     # point: the host QR is not traceable, and `termination_status` must not run
     # inside a compilation.
     if !trivial_solve && !within_compile()
-        remain = algo.termination.time_limit - state.stats.time_elapsed
+        remain = algo.generic.time_limit - state.stats.time_elapsed
         if termination_status(state.stats) == MOI.OPTIMAL && remain > 0
             crossover!(
                 state.sol, milp, algo.crossover;
@@ -310,10 +310,10 @@ function termination_check!(
         algo::Algorithm
     )
     (; sol, scratch, stats) = state
-    stats.time_elapsed = current_time() - stats.starting_time
+    update_time_elapsed!(stats, algo.generic.time_limit)
     kkt_errors!(stats.err, scratch, sol, milp)
     record_error_history!(stats, algo.generic.record_error_history)
-    return set_termination_status!!(stats, scratch.b1, algo.termination)
+    return set_termination_status!!(stats, scratch.b1, algo.termination, algo.generic.time_limit)
 end
 
 """
@@ -332,12 +332,23 @@ function record_error_history!(stats::ConvergenceStats, record)
 end
 
 """
+    NoProgress
+
+Placeholder for the progress bar inside a Reactant compilation context.
+
+It is a dedicated singleton rather than `nothing` because the traced loops capture it, and
+ReactantCore 0.1.27 treats a captured `nothing` as an undefined variable
+(https://github.com/EnzymeAD/Reactant.jl/pull/3507).
+"""
+struct NoProgress end
+
+"""
     init_progress(desc, show_progress)
 
-Build a progress bar, or `nothing` inside a Reactant compilation context, where it cannot be updated.
+Build a progress bar, or a [`NoProgress`](@ref) placeholder inside a Reactant compilation context, where it cannot be updated.
 """
 function init_progress(desc::String, show_progress)
-    within_compile() && return nothing
+    within_compile() && return NoProgress()
     return ProgressUnknown(; desc, enabled = show_progress)
 end
 
@@ -347,7 +358,7 @@ end
 Advance the progress bar built by [`init_progress`](@ref), unless it was skipped.
 """
 next_progress!(prog, state::AbstractState) = next!(prog; showvalues = () -> prog_showvalues(state))
-next_progress!(::Nothing, ::AbstractState) = nothing
+next_progress!(::NoProgress, ::AbstractState) = nothing
 
 """
     finish_progress!(prog)
@@ -355,7 +366,7 @@ next_progress!(::Nothing, ::AbstractState) = nothing
 Close the progress bar built by [`init_progress`](@ref), unless it was skipped.
 """
 finish_progress!(prog) = finish!(prog)
-finish_progress!(::Nothing) = nothing
+finish_progress!(::NoProgress) = nothing
 
 function get_solution(state::AbstractState, milp::MILP)
     return unprecondition(state.sol, Preconditioner(milp))
