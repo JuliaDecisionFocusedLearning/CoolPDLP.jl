@@ -51,7 +51,7 @@ log_sq(A) = sum(abs2 ∘ log ∘ abs, nonzeros(A))
     end
     @testset "Defaults" begin
         @test PDLP().preconditioning.curtis_reid_iter == 20
-        @test CoolPDLP.Algorithm{:PDLP}().preconditioning.curtis_reid_iter == 0
+        @test CoolPDLP.Algorithm{PDLP}().preconditioning.curtis_reid_iter == 0
     end
 end
 

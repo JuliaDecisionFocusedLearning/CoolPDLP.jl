@@ -1,12 +1,14 @@
 """
     PDLP(args...; kwargs...)
 
-Shortcut for [`Algorithm{:PDLP}`](@ref).
+Shortcut for [`Algorithm{PDLP}`](@ref).
 
-Unlike `Algorithm{:PDLP}`, it defaults to `curtis_reid_iter = 20`, as in HPR-LP.
+Unlike `Algorithm{PDLP}`, it defaults to `curtis_reid_iter = 20`, as in HPR-LP.
 """
-function PDLP(args...; kwargs...)
-    return Algorithm{:PDLP}(
+abstract type PDLP <: AbstractAlgorithmKind end
+
+function (::Type{PDLP})(args...; kwargs...)
+    return Algorithm{PDLP}(
         args...;
         curtis_reid_iter = 20,
         kwargs...
@@ -27,7 +29,7 @@ struct PDLPParameters
     quadratic_momentum::Bool
 end
 
-specific_parameters(::Val{:PDLP}, ::Type; quadratic_momentum = false) = PDLPParameters(quadratic_momentum)
+specific_parameters(::Type{PDLP}, ::Type; quadratic_momentum = false) = PDLPParameters(quadratic_momentum)
 
 """
     PDLPState
@@ -87,10 +89,14 @@ function instance(state::PDLPState, i::Int)
     )
 end
 
+# whether the termination check measures the KKT errors as the restart criterion does
+is_restart_rule(::TerminationNorm, ::BoundMultiplier) = false
+is_restart_rule(::L2Norm, ::FiniteBounds) = true
+
 function initialize(
         milp::MILP{T},
         sol::PrimalDualSolution{T, V},
-        algo::Algorithm{:PDLP};
+        algo::Algorithm{PDLP};
         starting_time::Float64
     ) where {T, V}
     sol_last = zero(sol)
@@ -109,15 +115,15 @@ function initialize(
     # The error history is seeded with the starting point, and `restart_check!` reads the errors
     # of the restart point without recomputing them, so both must be filled already.
     err = KKTErrors(sol)
-    kkt_errors!(err, scratch, sol, milp, L2Norm())
-    # Restarts stay in L2 whatever `termination_norm` is: PDLP's decay factors in
+    kkt_errors!(err, scratch, sol, milp, L2Norm(), FiniteBounds())
+    # Restarts stay in L2 with finite-bound multipliers whatever the termination settings are: PDLP's decay factors in
     # `should_restart` assume it, and the stopping test alone must not change the iterates.
     restart_stats.err_restart = copy(err)
-    (; termination_norm) = algo.generic
-    termination_norm isa L2Norm || kkt_errors!(err, scratch, sol, milp, termination_norm)
+    same_rule = is_restart_rule(termination_rule(algo)...)
+    same_rule || kkt_errors!(err, scratch, sol, milp, termination_rule(algo)...)
     tol = algo.termination.infeasibility_tol
     # each evaluation of the initial KKT errors costs one product by `A` and one by `Aᵀ`
-    extra_products = termination_norm isa L2Norm ? 2 : 4
+    extra_products = same_rule ? 2 : 4
     stats = ConvergenceStats(err; ray = ray_buffer(sol, tol), starting_time, extra_products)
     infeas = InfeasibilityWorkspace(sol, tol)
     state = PDLPState(;
@@ -130,7 +136,7 @@ end
 function solve!(
         state::PDLPState,
         milp::MILP,
-        algo::Algorithm{:PDLP}
+        algo::Algorithm{PDLP}
     )
     prog = init_progress("PDLP iterations:", algo.generic.show_progress)
     must_terminate = false
@@ -203,7 +209,7 @@ Apply one PDLP step, with the momentum of PDQP if `algo.specific.quadratic_momen
 stored entries for a sparse `Q`, a run-time check on the host. Under Reactant that number is
 baked into the traced sparse wrapper, so the branch is still resolved at trace time.
 """
-function step!(state::PDLPState, milp::MILP, algo::Algorithm{:PDLP})
+function step!(state::PDLPState, milp::MILP, algo::Algorithm{PDLP})
     # the plain step is spelled out rather than delegated to `step!(state, milp)`: that call
     # boxed `milp` at every KKT pass
     if isquadratic(milp.Q) && algo.specific.quadratic_momentum
@@ -327,7 +333,7 @@ is guarded by.
 function restart_check!(
         state::PDLPState,
         milp::MILP,
-        algo::Algorithm{:PDLP}
+        algo::Algorithm{PDLP}
     )
     (;
         sol, sol_last, sol_avg, sol_avg_last,
@@ -369,8 +375,8 @@ function best_error!!(
         milp::MILP, ω::BatchedNumber,
     )
     # `kkt_errors!` writes into `scratch.b1` and `b2`, so both errors come first
-    kkt_errors!(err1, scratch, sol1, milp, L2Norm())
-    kkt_errors!(err2, scratch, sol2, milp, L2Norm())
+    kkt_errors!(err1, scratch, sol1, milp, L2Norm(), FiniteBounds())
+    kkt_errors!(err2, scratch, sol2, milp, L2Norm(), FiniteBounds())
     abs1 = absolute!!(scratch.b1, err1, ω)
     abs2 = absolute!!(scratch.b2, err2, ω)
     return broadcast!!(min, abs_err, abs1, abs2), abs1, abs2
@@ -383,7 +389,7 @@ Restart the PDLP iterations from the candidate selected by [`restart_check!`](@r
 
 For a quadratic program, the step size follows the new primal weight (see [`refresh_stepsize!`](@ref)).
 """
-function restart!(state::PDLPState{T}, milp::MILP, algo::Algorithm{:PDLP}) where {T}
+function restart!(state::PDLPState{T}, milp::MILP, algo::Algorithm{PDLP}) where {T}
     (;
         sol, sol_avg, sol_restart,
         step_sizes, iteration, scratch, restart_stats,
