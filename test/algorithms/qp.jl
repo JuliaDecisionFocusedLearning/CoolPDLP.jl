@@ -292,6 +292,12 @@ abstract type NoQuadratic <: CoolPDLP.AbstractAlgorithmKind end
     @test_throws ArgumentError solve(qp, algo)
 end
 
+@testset "HPRQP parameters" begin
+    @test HPRQP().specific.reflection_coefficient == 1.0
+    @test HPRQP(; reflection_coefficient = 0.5).specific.reflection_coefficient == 0.5
+    @test_throws MethodError HPRQP(; pid_kp = 0.5)
+end
+
 @testset "HPRQP follows HPR-QP on DUAL2" begin
     # without HPR-QP's symmetric Gauss-Seidel correction of the dual step, the iteration
     # oscillated on DUAL2 instead of converging in about 600 steps like HPR-QP.jl does

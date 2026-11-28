@@ -40,6 +40,23 @@ end
 supports_quadratic(::Algorithm{HPRQP}) = true
 
 """
+    HPRQPParameters
+
+Parameters of [`HPRQP`](@ref) that the other algorithms do not read.
+
+# Fields
+
+$(TYPEDFIELDS)
+"""
+struct HPRQPParameters{T <: Number}
+    "reflection coefficient `γ` of the Halpern iteration, as in [`HalpernParameters`](@ref)"
+    reflection_coefficient::T
+end
+
+specific_parameters(::Type{HPRQP}, ::Type{T}; reflection_coefficient = 1.0) where {T} =
+    HPRQPParameters{T}(reflection_coefficient)
+
+"""
     HPRQPSplitting
 
 The variant of HPR-QP chosen from the structure of the problem, once and for all at
@@ -264,8 +281,8 @@ function step!(
     (; step_sizes, scratch, halpern) = state
     (; c, lv, uv, A, At, Q, lc, uc) = milp
     (; η, ω) = step_sizes
-    σ = transpose(primal_dual_steps!!(/, scratch.b1, η, ω))
-    σd = transpose(primal_dual_steps!!(*, scratch.b2, η, ω))
+    σ = transpose(batched_apply!!(/, scratch.b1, η, ω))
+    σd = transpose(batched_apply!!(*, scratch.b2, η, ω))
 
     (; buf1, buf2) = state
     # a frozen instance of a batch keeps `(x̄, ȳ)`, `z`, `w` and `Aᵀy` (see `active_mask`)
@@ -284,7 +301,7 @@ function step!(
     Qw_half = mul_quadratic!(buf1, Q, w_bar)
     x_sgs = @. buf2 = x_hat + σ * (Qw - Qw_half)
     A_x_sgs = mul!(scratch.y, A, x_sgs)
-    masked_dual_update!(sol.y, active, z.y, σd, A_x_sgs, lc, uc)
+    masked_broadcast!(dual_update, sol.y, active, z.y, σd, A_x_sgs, lc, uc)
     mul!(aty_bar, At, sol.y)
     # second half of the `w` step, which HPR-QP's "noC" splitting for mostly free variables
     # leaves out (`unified_update_zxw_cpu!`)
@@ -295,7 +312,7 @@ function step!(
     if fixed_point_error
         halpern.fpe = hprqp_fixed_point_error!!(halpern.fpe, state, milp)
     end
-    γ = algo.step_size.reflection_coefficient
+    γ = algo.specific.reflection_coefficient
     k = batched_apply!!(k -> (k + 1) / (k + 2), scratch.b1, halpern.inner)
     halpern_combine!(z.x, k, γ, sol.x, z_anchor.x, active)
     halpern_combine!(z.y, k, γ, sol.y, z_anchor.y, active)
@@ -364,7 +381,7 @@ function hprqp_metric_norm!!(
     )
     QAtΔy = mul_quadratic!(scratch.z, Q, AtΔy)
     state.t3 = colsum!!(state.t3, @. buf2 = AtΔy * QAtΔy)
-    σ = transpose(primal_dual_steps!!(/, scratch.b2, η, ω))
+    σ = transpose(batched_apply!!(/, scratch.b2, η, ω))
     m3 = colsum!!(scratch.b1, @. buf2 = AtΔy * QAtΔy / (1 + σ * λ_Qv))
     return batched_apply!!(dest, dest, m3, η, ω) do m, m3, η, ω
         sqrt(m + max((η / ω)^2 * m3, zero(m)))
