@@ -12,7 +12,7 @@ using Test
 
 @testset "Defaults" begin
     algo = HPRLP()
-    @test algo isa CoolPDLP.Algorithm{:HPRLP}
+    @test algo isa CoolPDLP.Algorithm{HPRLP}
     @test algo.restart.sufficient_decay == 0.2
     @test algo.restart.necessary_decay == 0.6
     @test algo.restart.artificial_decay == 0.2
