@@ -7,6 +7,8 @@ Unlike `Algorithm{PDLP}`, it defaults to `curtis_reid_iter = 20`, as in HPR-LP.
 """
 abstract type PDLP <: AbstractAlgorithmKind end
 
+supports_quadratic(::Algorithm{PDLP}) = true
+
 function (::Type{PDLP})(args...; kwargs...)
     return Algorithm{PDLP}(
         args...;
