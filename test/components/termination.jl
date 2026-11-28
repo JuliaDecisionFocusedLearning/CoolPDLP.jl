@@ -304,6 +304,15 @@ end
     low = PrimalDualSolution([0.0, 1.0e4], [0.0, 0.0])
     @test kkt(low, L2Norm(), ActiveBounds()).dual == 0
 
+    # the initial errors of an algorithm follow its `bound_multiplier`
+    @testset "$alg" for alg in (HPRQP,)
+        algo = alg(; bound_multiplier = ActiveBounds())
+        state = CoolPDLP.initialize(milp, copy(sol), algo; starting_time = time())
+        (; relative_kkt) = algo.termination
+        @test state.stats.err.dual ≈ kkt(sol, relative_kkt, L2Norm(), ActiveBounds()).dual
+        @test state.stats.err.dual > kkt(sol, relative_kkt, L2Norm()).dual
+    end
+
     # the active rule never keeps more of the reduced cost than the finite-bound rule
     Random.seed!(2)
     rmilp, _ = CoolPDLP.random_milp_and_sol(20, 30, 0.4)

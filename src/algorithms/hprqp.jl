@@ -168,8 +168,7 @@ function initialize(
     scratch = Scratch(sol)
     err = KKTErrors(sol)
     (; relative_kkt) = algo.termination
-    (; termination_norm) = algo.generic
-    kkt_errors!(err, scratch, sol, milp, relative_kkt, termination_norm)
+    kkt_errors!(err, scratch, sol, milp, relative_kkt, termination_rule(algo)...)
     tol = algo.termination.infeasibility_tol
     # the initial KKT errors cost one product by `A` and one by `Aᵀ`
     stats = ConvergenceStats(err; ray = ray_buffer(sol, tol), starting_time, extra_products = 2)
