@@ -11,7 +11,7 @@ using Test
 
 @testset "Defaults" begin
     algo = HPDLP()
-    @test algo isa CoolPDLP.Algorithm{:HPDLP}
+    @test algo isa CoolPDLP.Algorithm{HPDLP}
     @test algo.step_size.invnorm_scaling == 0.998
     @test algo.specific.reflection_coefficient == 1.0
     @test algo.specific.pid_kp == 0.99

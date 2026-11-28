@@ -1,7 +1,7 @@
 """
     HPDLP(args...; kwargs...)
 
-Shortcut for [`Algorithm{:HPDLP}`](@ref): reflected restarted Halpern PDHG (r²HPDHG) of
+Shortcut for [`Algorithm{HPDLP}`](@ref): reflected restarted Halpern PDHG (r²HPDHG) of
 Lu, Peng and Yang, "cuPDLPx: A Further Enhanced GPU-Based First-Order Solver for Linear
 Programming", 2025, [arXiv:2507.14051](https://arxiv.org/abs/2507.14051).
 
@@ -24,8 +24,10 @@ residual is zero for every iterate of a problem whose variables are all boxed, s
 weight never moves there. `bound_multiplier = FiniteBounds()` gives back the termination
 criterion of the paper.
 """
-function HPDLP(args...; kwargs...)
-    return Algorithm{:HPDLP}(
+abstract type HPDLP <: AbstractAlgorithmKind end
+
+function (::Type{HPDLP})(args...; kwargs...)
+    return Algorithm{HPDLP}(
         args...;
         invnorm_scaling = 0.998,
         necessary_decay = 0.5,
@@ -59,7 +61,7 @@ struct HalpernParameters{T <: Number}
 end
 
 function specific_parameters(
-        ::Val{:HPDLP}, ::Type{T}; reflection_coefficient = 1.0, pid_kp = 0.99, pid_ki = 0.01,
+        ::Type{HPDLP}, ::Type{T}; reflection_coefficient = 1.0, pid_kp = 0.99, pid_ki = 0.01,
         pid_kd = 0.0, pid_integral_discount = 0.3,
     ) where {T}
     return HalpernParameters{T}(reflection_coefficient, pid_kp, pid_ki, pid_kd, pid_integral_discount)
@@ -187,7 +189,7 @@ end
 function initialize(
         milp::MILP{T},
         sol::PrimalDualSolution{T, V},
-        algo::Algorithm{:HPDLP};
+        algo::Algorithm{HPDLP};
         starting_time::Float64
     ) where {T, V}
     z = copy(sol)
@@ -228,7 +230,7 @@ the restart decision), then checks termination and restarts the instances which 
 function solve!(
         state::HPDLPState,
         milp::MILP,
-        algo::Algorithm{:HPDLP}
+        algo::Algorithm{HPDLP}
     )
     check_every = algo.generic.check_every
     check_every >= 2 || throw(ArgumentError("HPDLP needs `check_every >= 2`, got $check_every"))
@@ -251,7 +253,7 @@ to stop (see [`solve!`](@ref)).
 function check_pass!(
         state::HPDLPState,
         milp::MILP,
-        algo::Algorithm{:HPDLP},
+        algo::Algorithm{HPDLP},
         prog = NoProgress()
     )
     step!(state, milp, algo, Val(true))
@@ -295,7 +297,7 @@ anchor. `T(z)` is kept in `state.sol`. With `Val(true)`, the fixed-point residua
 function step!(
         state::HPDLPState{T},
         milp::MILP{T},
-        algo::Algorithm{:HPDLP},
+        algo::Algorithm{HPDLP},
         ::Val{fixed_point_error},
     ) where {T, fixed_point_error}
     (; sol, z, z_anchor, step_sizes, scratch, halpern) = state
@@ -381,7 +383,7 @@ Decide, instance by instance, whether to restart: sufficient decay of the
 fixed-point residual, necessary decay without local progress, or a long inner loop. The
 decision is stored in `state.halpern.restart`.
 """
-function restart_check!(state::HPDLPState, algo::Algorithm{:HPDLP}, must_terminate)
+function restart_check!(state::HPDLPState, algo::Algorithm{HPDLP}, must_terminate)
     return halpern_restart_check!(state.halpern, algo.restart, must_terminate, active_mask(state.stats))
 end
 
@@ -424,7 +426,7 @@ the PID controller, then move both their iterate and their anchor to `T(z)`.
 
 The other instances are left untouched, since every update is masked column by column.
 """
-function restart!(state::HPDLPState{T}, milp::MILP, algo::Algorithm{:HPDLP}) where {T}
+function restart!(state::HPDLPState{T}, milp::MILP, algo::Algorithm{HPDLP}) where {T}
     (; sol, z, z_anchor, step_sizes, scratch, halpern, stats) = state
     (; restart) = halpern
     pid_update!(halpern, step_sizes, scratch, sol, z_anchor, stats.err, algo.specific)
