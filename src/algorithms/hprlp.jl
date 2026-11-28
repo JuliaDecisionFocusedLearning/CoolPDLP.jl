@@ -1,7 +1,7 @@
 """
     HPRLP(args...; kwargs...)
 
-Shortcut for [`Algorithm{:HPRLP}`](@ref): the Halpern Peaceman-Rachford method with semi-proximal
+Shortcut for [`Algorithm{HPRLP}`](@ref): the Halpern Peaceman-Rachford method with semi-proximal
 terms of HPR-LP (Chen, Sun, Yuan, Zhang and Zhao, "HPR-LP: An implementation of an HPR
 method for solving linear programming", Mathematical Programming Computation, 2025,
 [doi:10.1007/s12532-025-00292-0](https://doi.org/10.1007/s12532-025-00292-0)), for linear
@@ -28,8 +28,10 @@ Termination is only checked every `check_every` iterations, as in the paper.
 
 Every instance of a batch restarts, and updates its `σ` and `λ`, on its own.
 """
-function HPRLP(args...; kwargs...)
-    return Algorithm{:HPRLP}(
+abstract type HPRLP <: AbstractAlgorithmKind end
+
+function (::Type{HPRLP})(args...; kwargs...)
+    return Algorithm{HPRLP}(
         args...;
         curtis_reid_iter = 20,
         ruiz_iter = 10,
@@ -57,7 +59,7 @@ struct HPRLPParameters{T <: Number}
     reflection_coefficient::T
 end
 
-specific_parameters(::Val{:HPRLP}, ::Type{T}; reflection_coefficient = 1.0) where {T} =
+specific_parameters(::Type{HPRLP}, ::Type{T}; reflection_coefficient = 1.0) where {T} =
     HPRLPParameters{T}(reflection_coefficient)
 
 """
@@ -185,7 +187,7 @@ end
 function initialize(
         milp::MILP{T},
         sol::PrimalDualSolution{T, V},
-        algo::Algorithm{:HPRLP};
+        algo::Algorithm{HPRLP};
         starting_time::Float64
     ) where {T, V}
     λ_est = hprlp_power_iteration(milp.A, milp.At)
@@ -202,7 +204,7 @@ function initialize(
     # the sufficient decay criterion always holds
     halpern.fpe_pending = batched_apply!!(zero, halpern.fpe_pending, halpern.fpe_pending)
     err = KKTErrors(sol)
-    kkt_errors!(err, scratch, sol, milp, algo.generic.termination_norm)
+    kkt_errors!(err, scratch, sol, milp, termination_rule(algo)...)
     tol = algo.termination.infeasibility_tol
     stats = ConvergenceStats(err; ray = ray_buffer(sol, tol), starting_time, extra_products = 2)
     return HPRLPState(;
@@ -222,7 +224,7 @@ of `check_every` steps measures the fixed-point residual on its first step (the 
 residual of the instances which just restarted) and on its last one, then checks termination,
 decides the restarts and applies them along with the update of `σ`.
 """
-function solve!(state::HPRLPState, milp::MILP, algo::Algorithm{:HPRLP})
+function solve!(state::HPRLPState, milp::MILP, algo::Algorithm{HPRLP})
     check_every = algo.generic.check_every
     check_every >= 2 || throw(ArgumentError("HPRLP needs `check_every >= 2`, got $check_every"))
     prog = init_progress("HPRLP iterations:", algo.generic.show_progress)
@@ -244,7 +246,7 @@ and return whether to stop (see [`solve!`](@ref)).
 function check_pass!(
         state::HPRLPState,
         milp::MILP,
-        algo::Algorithm{:HPRLP},
+        algo::Algorithm{HPRLP},
         prog = NoProgress()
     )
     step!(state, milp, algo, Val(:first))
@@ -307,7 +309,7 @@ fixed-point residual, and `:last` for the last one, which measures it as well an
 reduced costs `z̄ = (x̄ - (x + σ (Aᵀy - c))) / σ` for the termination test.
 """
 function step!(
-        state::HPRLPState{T}, milp::MILP{T}, algo::Algorithm{:HPRLP}, ::Val{kind},
+        state::HPRLPState{T}, milp::MILP{T}, algo::Algorithm{HPRLP}, ::Val{kind},
     ) where {T, kind}
     (; sol, z, z_anchor, z_bar, step_sizes, scratch, halpern) = state
     (; c, lv, uv, A, At, lc, uc) = milp
@@ -461,7 +463,7 @@ or not the instance restarts), then for the instances selected by
 [`halpern_restart_check!`](@ref), update `σ` with [`hprlp_sigma`](@ref) and move both the
 iterate and the anchor to `T(z)`. Every update is masked column by column.
 """
-function restart!(state::HPRLPState{T}, algo::Algorithm{:HPRLP}) where {T}
+function restart!(state::HPRLPState{T}, algo::Algorithm{HPRLP}) where {T}
     (; sol, z, z_anchor, step_sizes, scratch, halpern, stats) = state
     (; restart, fpe) = halpern
     (; η, ω) = step_sizes
