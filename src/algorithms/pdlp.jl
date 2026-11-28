@@ -29,7 +29,7 @@ struct PDLPParameters
     quadratic_momentum::Bool
 end
 
-specific_parameters(::Val{:PDLP}, ::Type; quadratic_momentum = false) = PDLPParameters(quadratic_momentum)
+specific_parameters(::Type{PDLP}, ::Type; quadratic_momentum = false) = PDLPParameters(quadratic_momentum)
 
 """
     PDLPState
@@ -192,7 +192,7 @@ Apply one PDLP step, with the momentum of PDQP if `algo.specific.quadratic_momen
 stored entries for a sparse `Q`, a run-time check on the host. Under Reactant that number is
 baked into the traced sparse wrapper, so the branch is still resolved at trace time.
 """
-function step!(state::PDLPState, milp::MILP, algo::Algorithm{:PDLP})
+function step!(state::PDLPState, milp::MILP, algo::Algorithm{PDLP})
     # the plain step is spelled out rather than delegated to `step!(state, milp)`: that call
     # boxed `milp` at every KKT pass
     if isquadratic(milp.Q) && algo.specific.quadratic_momentum
