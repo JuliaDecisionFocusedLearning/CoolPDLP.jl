@@ -41,6 +41,20 @@ log_sq(A) = sum(abs2 ∘ log ∘ abs, nonzeros(A))
         @test prec_z.D1.diag ≈ prec_b.D1.diag
         @test prec_z.D2.diag ≈ prec_b.D2.diag
     end
+    @testset "Curtis-Reid with empty rows and columns, in $T" for T in (Float64, Float32)
+        # row 2 and column 3 are empty
+        B = sparse(T[2 4 0; 0 0 0; 1 8 0])
+        cons_e = CoolPDLP.ConstraintMatrix(B, sparse(transpose(B)))
+        prec_e = CoolPDLP.curtis_reid_preconditioner(cons_e; iterations = 20)
+        @test eltype(prec_e.D1.diag) == T
+        @test all(isfinite, prec_e.D1.diag) && all(isfinite, prec_e.D2.diag)
+        @test prec_e.D1.diag[2] == 1 && prec_e.D2.diag[3] == 1
+        E = spzeros(T, 0, 3)
+        prec_0 = CoolPDLP.curtis_reid_preconditioner(
+            CoolPDLP.ConstraintMatrix(E, sparse(transpose(E))); iterations = 20
+        )
+        @test isempty(prec_0.D1.diag) && all(==(1), prec_0.D2.diag)
+    end
     @testset "Defaults" begin
         @test PDLP().preconditioning.curtis_reid_iter == 20
         @test CoolPDLP.Algorithm{:PDLP}().preconditioning.curtis_reid_iter == 20
@@ -159,4 +173,18 @@ end
         @test objective_value(sol_batch.x[:, i], instance(milp_batch, i)) ≈
             objective_value(sol_i.x, instance(milp_batch, i)) rtol = 1.0e-4
     end
+end
+
+@testset "Solve with an empty row and an empty column" begin
+    # min x₁ + x₂ + x₃ s.t. x₁ + x₂ ≥ 1, 0 ∈ [-1, 1], 0 ≤ x ≤ 10: x₃ appears in no constraint
+    A = sparse([1.0 1.0 0.0; 0.0 0.0 0.0])
+    milp = MILP(;
+        c = [1.0, 1.0, 1.0], lv = zeros(3), uv = fill(10.0, 3),
+        A, lc = [1.0, -1.0], uc = [Inf, 1.0],
+    )
+    sol, stats = solve(milp, PDLP(; termination_reltol = 1.0e-6))
+    @test termination_status(stats) == MOI.OPTIMAL
+    @test all(isfinite, sol.x) && all(isfinite, sol.y)
+    @test objective_value(sol.x, milp) ≈ 1 rtol = 1.0e-4
+    @test is_feasible(sol.x, milp; cons_tol = 1.0e-4)
 end
