@@ -76,10 +76,10 @@ end
 Constructor for algorithm configs.
 
 The algorithm stops when, for every instance, the KKT errors meet
-`error ≤ termination_abstol + termination_reltol * scale` (see
+`error ≤ termination_abstol + termination_reltol * norm` (see
 [`termination_margin!!`](@ref)), with the residuals measured in the norm `termination_norm`
 (a [`TerminationNorm`](@ref)). The default `termination_abstol = termination_reltol`
-is the purely relative criterion `error / (1 + scale) ≤ termination_reltol`.
+is the purely relative criterion `error / (1 + norm) ≤ termination_reltol`.
 """
 function Algorithm{A}(
         # conversion

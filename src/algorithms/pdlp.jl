@@ -10,12 +10,6 @@ function PDLP(args...; kwargs...)
     )
 end
 
-# the errors in the termination norm, reusing the L2 errors of the restarts when they coincide
-termination_errors(err_l2::KKTErrors, scratch, sol, milp, ::L2Norm) = copy(err_l2)
-function termination_errors(::KKTErrors, scratch, sol, milp, norm::TerminationNorm)
-    return kkt_errors!(KKTErrors(sol), scratch, sol, milp, norm)
-end
-
 """
     PDLPState
 
@@ -92,7 +86,7 @@ function initialize(
     # `should_restart` assume it, and the stopping test alone must not change the iterates.
     err_restart = kkt_errors!(KKTErrors(sol), scratch, sol, milp, L2Norm())  # TODO: count this KKT pass
     restart_stats.err_restart = err_restart
-    err = termination_errors(err_restart, scratch, sol, milp, algo.generic.termination_norm)
+    err = kkt_errors!(KKTErrors(sol), scratch, sol, milp, algo.generic.termination_norm)
     stats = ConvergenceStats(err; starting_time)
     state = PDLPState(;
         sol, sol_last, sol_avg, sol_avg_last, sol_restart,
