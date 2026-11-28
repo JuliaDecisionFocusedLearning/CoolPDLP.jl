@@ -172,7 +172,7 @@ The diagonal preconditioner chains the following stages in this order, each acti
 
 Curtis–Reid runs 20 rounds by default, and its factors are clamped to $[10^{-20}, 10^{20}]$.
 
-With `bound_objective_rescaling = true`, the preconditioned bounds are then multiplied by $\beta = 1 / (1 + \|b\|_2)$ and the objective by $\gamma = 1 / (1 + \|c\|_2)$, per instance.
+With `bound_objective_rescaling = BoundObjectiveRescaling()` (the default is `NoRescaling()`), the preconditioned bounds are then multiplied by $\beta = 1 / (1 + \|b\|_2)$ and the objective by $\gamma = 1 / (1 + \|c\|_2)$, per instance.
 A solution $(x, y)$ of the original problem becomes $(\beta x, \gamma y)$, and errors and solutions are still reported for the original problem.
 
 The factors of the stages multiply: if stage $k$ produces $D_1^{(k)}, D_2^{(k)}$, the final scaling is

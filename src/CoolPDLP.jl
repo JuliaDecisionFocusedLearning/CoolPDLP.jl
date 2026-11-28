@@ -66,6 +66,7 @@ export PrimalDualSolution
 export preprocess, initialize, solve, solve!
 export PDHG, PDLP
 @public Algorithm
+@public NoRescaling, BoundObjectiveRescaling
 @public KKTErrors, relative
 @public termination_status
 export is_feasible, objective_value

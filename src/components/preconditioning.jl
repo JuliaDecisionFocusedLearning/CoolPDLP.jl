@@ -216,21 +216,44 @@ function column_entries(A::AbstractMatrix, j::Integer)
 end
 
 """
+    AbstractRescaling
+
+Rescaling of the bounds and the objective applied after preconditioning, see
+[`NoRescaling`](@ref) and [`BoundObjectiveRescaling`](@ref).
+"""
+abstract type AbstractRescaling end
+
+"""
+    NoRescaling()
+
+Leave the bounds and the objective as they are after preconditioning.
+"""
+struct NoRescaling <: AbstractRescaling end
+
+"""
+    BoundObjectiveRescaling()
+
+Multiply the preconditioned bounds by `β = 1 / (1 + ‖b‖₂)` and the objective by
+`γ = 1 / (1 + ‖c‖₂)`, see [`bound_objective_factors`](@ref).
+"""
+struct BoundObjectiveRescaling <: AbstractRescaling end
+
+"""
     PreconditioningParameters
 
 # Fields
 
 $(TYPEDFIELDS)
 """
-@kwdef struct PreconditioningParameters{T <: Number, I <: Number}
+@kwdef struct PreconditioningParameters{T <: Number, I <: Number, R <: AbstractRescaling}
     "norm parameter in the Chambolle-pock preconditioner"
     chambolle_pock_alpha::T
     "iteration parameter in the Ruiz preconditioner"
     ruiz_iter::I
     "number of Curtis-Reid rounds before Ruiz"
     curtis_reid_iter::I = 20
-    "whether to rescale the bounds and the objective after preconditioning"
-    bound_objective_rescaling::Bool = false
+    "rescaling of the bounds and the objective after preconditioning"
+    bound_objective_rescaling::R = NoRescaling()
 end
 
 function Base.show(io::IO, params::PreconditioningParameters)
@@ -302,4 +325,28 @@ end
 
 function rescale_bounds_objective(sol::PrimalDualSolution, β::BatchedNumber, γ::BatchedNumber)
     return PrimalDualSolution(scale_columns(sol.x, β), scale_columns(sol.y, γ))
+end
+
+"""
+    rescale_bounds_objective(milp, sol, rescaling)
+
+Return `(milp, sol)` with bounds and objective rescaled as prescribed by `rescaling`.
+"""
+rescale_bounds_objective(milp::MILP, sol::PrimalDualSolution, ::NoRescaling) = milp, sol
+
+function rescale_bounds_objective(milp::MILP, sol::PrimalDualSolution, ::BoundObjectiveRescaling)
+    β, γ = bound_objective_factors(milp)
+    return rescale_bounds_objective(milp, β, γ), rescale_bounds_objective(sol, β, γ)
+end
+
+"""
+    unrescale_bounds_objective(sol, milp, rescaling)
+
+Undo [`rescale_bounds_objective`](@ref) on a solution `sol` of the rescaled `milp`.
+"""
+unrescale_bounds_objective(sol::PrimalDualSolution, ::MILP, ::NoRescaling) = sol
+
+function unrescale_bounds_objective(sol::PrimalDualSolution, milp::MILP, ::BoundObjectiveRescaling)
+    (; bound_scale, obj_scale) = milp
+    return PrimalDualSolution(sol.x ./ transpose(bound_scale), sol.y ./ transpose(obj_scale))
 end

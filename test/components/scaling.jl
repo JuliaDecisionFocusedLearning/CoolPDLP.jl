@@ -52,7 +52,7 @@ end
 function full_scaling(milp, sol)
     params = CoolPDLP.PreconditioningParameters(;
         chambolle_pock_alpha = 1.0, ruiz_iter = 10,
-        curtis_reid_iter = 20, bound_objective_rescaling = true,
+        curtis_reid_iter = 20, bound_objective_rescaling = CoolPDLP.BoundObjectiveRescaling(),
     )
     prec = CoolPDLP.pdlp_preconditioner(milp, params)
     milp_p, sol_p = CoolPDLP.precondition(milp, prec), CoolPDLP.precondition(sol, prec)
@@ -62,7 +62,7 @@ function full_scaling(milp, sol)
 end
 
 function unscale(sol, milp)
-    sol_p = CoolPDLP.rescale_bounds_objective(sol, inv.(milp.bound_scale), inv.(milp.obj_scale))
+    sol_p = CoolPDLP.unrescale_bounds_objective(sol, milp, CoolPDLP.BoundObjectiveRescaling())
     return CoolPDLP.unprecondition(sol_p, CoolPDLP.Preconditioner(milp))
 end
 kkt(sol, milp) = CoolPDLP.kkt_errors!(CoolPDLP.KKTErrors(sol), CoolPDLP.Scratch(sol), sol, milp)
@@ -114,10 +114,10 @@ end
     factors = [1.0, 10.0, 1000.0]
     milp_batch = MILP(; c = c .* factors', c0, lv, uv, A, At, lc = lc .* factors', uc = uc .* factors')
     sol_batch = PrimalDualSolution(repeat(sol.x, 1, 3), repeat(sol.y, 1, 3))
-    milp_off, _ = CoolPDLP.preprocess(milp_batch, sol_batch, PDLP(; bound_objective_rescaling = false))
+    milp_off, _ = CoolPDLP.preprocess(milp_batch, sol_batch, PDLP(; bound_objective_rescaling = CoolPDLP.NoRescaling()))
     @test milp_off.lv isa Vector && milp_off.uv isa Vector
     @test milp_off.bound_scale == 1 && milp_off.obj_scale == 1
-    milp_on, _ = CoolPDLP.preprocess(milp_batch, sol_batch, PDLP(; bound_objective_rescaling = true))
+    milp_on, _ = CoolPDLP.preprocess(milp_batch, sol_batch, PDLP(; bound_objective_rescaling = CoolPDLP.BoundObjectiveRescaling()))
     @test milp_on.lv isa Matrix && size(milp_on.lv) == (size(lv, 1), 3)
 end
 
@@ -133,7 +133,7 @@ end
         sol_ref, _ = solve(milp, PDLP(; termination_reltol = 1.0e-6))
         @testset "$name $kw" for kw in [
                 (; curtis_reid_iter = 0),
-                (; bound_objective_rescaling = true),
+                (; bound_objective_rescaling = CoolPDLP.BoundObjectiveRescaling()),
             ]
             sol, stats = solve(milp, PDLP(; termination_reltol = 1.0e-6, kw...))
             @test termination_status(stats) == MOI.OPTIMAL
@@ -151,7 +151,7 @@ end
     (; c, c0, lv, uv, A, At, lc, uc) = milp
     factors = [1.0, 100.0]
     milp_batch = MILP(; c = c .* factors', c0, lv, uv, A, At, lc, uc)
-    algo = PDLP(; termination_reltol = 1.0e-6, bound_objective_rescaling = true)
+    algo = PDLP(; termination_reltol = 1.0e-6, bound_objective_rescaling = CoolPDLP.BoundObjectiveRescaling())
     sol_batch, stats = solve(milp_batch, algo)
     for i in 1:2
         @test termination_status(instance(stats, i)) == MOI.OPTIMAL
