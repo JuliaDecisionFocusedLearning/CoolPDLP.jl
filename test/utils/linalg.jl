@@ -54,29 +54,26 @@ end
         A = randn(rng, 10, 20)
         s1 = CoolPDLP.spectral_norm(A, Matrix(transpose(A)); reltol = 1.0e-7, maxiter = 1000)
         s1_ref = opnorm(A, 2)
-        # normalizing the initial guess and giving the power method a generous,
-        # size-independent iteration budget (#95) makes this accurate to near machine
-        # precision, instead of the `rtol = 1.0e-1` this used to require
+        # a generous, size-independent iteration budget (#95) makes this accurate to near
+        # machine precision
         @test s1 ≈ s1_ref rtol = 1.0e-10
     end
 end
 
 @testset "Spectral norm requires an explicit tolerance and iteration budget" begin
-    # neither `tol` nor `maxiter` may fall back to IterativeSolvers' size-dependent
-    # defaults (see #95): those scale as `eps(T) * n^3` and `size(B, 2)` respectively,
-    # which become far too loose (or too small) to trust at scale
+    # neither `reltol` nor `maxiter` has a default, which would have to depend on the size
+    # of the matrix to be trustworthy (see #95)
     A = randn(5, 5)
     Aᵀ = Matrix(transpose(A))
     @test_throws UndefKeywordError CoolPDLP.spectral_norm(A, Aᵀ)
     @test_throws UndefKeywordError CoolPDLP.spectral_norm(A, Aᵀ; reltol = 1.0e-7)
     @test_throws UndefKeywordError CoolPDLP.spectral_norm(A, Aᵀ; maxiter = 1000)
+    @test_throws ArgumentError CoolPDLP.spectral_norm(A, Aᵀ; reltol = 1.0e-7, maxiter = 0)
 end
 
 @testset "Spectral norm of a zero matrix is exactly zero" begin
-    # `Kᵀ * K` is positive semidefinite, so the power method's Rayleigh quotient `λ` is
-    # mathematically nonnegative; a genuinely zero spectral norm (no constraint rows, or
-    # an all-zero `K`) must not be rejected by the guard against a slightly-negative `λ`
-    # reaching `sqrt` (see #95 and the "Fixed step size stays finite" test)
+    # a genuinely zero spectral norm (no constraint rows, or an all-zero `K`) must stay
+    # finite and nonnegative (see #95 and the "Fixed step size stays finite" test)
     Z = zeros(2, 2)
     @test CoolPDLP.spectral_norm(Z, Z; reltol = 1.0e-3, maxiter = 1000) == 0.0
 end
@@ -90,12 +87,26 @@ end
     end
 end
 
-@testset "Spectral norm warns and stays conservative instead of crashing" begin
-    # a clustered top of the spectrum, which 30 iterations cannot resolve to `reltol`
+@testset "Spectral norm warns instead of crashing" begin
+    # a clustered top of the spectrum, which 100 iterations (3 restarts and a partial
+    # block) cannot resolve to `reltol`
     λs = vcat(1.0, 1.0 - 1.0e-7, range(0.0, 0.999; length = 98))
     K = sparse(Diagonal(sqrt.(λs)))
-    s = @test_logs (:warn, r"did not converge") CoolPDLP.spectral_norm(K, K; reltol = 1.0e-12, maxiter = 30)
+    s = @test_logs (:warn, r"did not converge") CoolPDLP.spectral_norm(K, K; reltol = 1.0e-12, maxiter = 100)
     @test 1.0 <= s <= 1.05
+end
+
+@testset "Spectral norm converges after restarting, on CPU and JLArrays" begin
+    using Adapt: adapt
+    using JLArrays: JLArrays, JLBackend
+    JLArrays.allowscalar(false)
+    # a top gap of `1.0e-3`, which the first 32 iterations cannot resolve to `reltol`
+    K = sparse(Diagonal(vcat(1.0, range(0.0, 0.999; length = 99))))
+    @test_logs (:warn, r"did not converge") CoolPDLP.spectral_norm(K, K; reltol = 1.0e-10, maxiter = 32)
+    for K′ in (K, adapt(JLBackend(), GPUSparseMatrixCSR(K)))
+        s = @test_logs CoolPDLP.spectral_norm(K′, K′; reltol = 1.0e-10, maxiter = 1000)
+        @test s ≈ 1.0 rtol = 1.0e-8
+    end
 end
 
 @testset "Spectral norm on the CoolPDLP sparse formats, on CPU and JLArrays" begin
@@ -150,20 +161,15 @@ end
 @testset "Spectral norm in other precisions" begin
     S = sprandn(Xoshiro(6), 30, 40, 0.2)
     ref = opnorm(Matrix(S), 2)
-    A = convert(SparseMatrixCSC{Float16, Int}, S)
-    s = CoolPDLP.spectral_norm(A, sparse(transpose(A)); reltol = 1.0e-2, maxiter = 1000)
+    A16 = convert(SparseMatrixCSC{Float16, Int}, S)
+    A = convert(SparseMatrixCSC{BigFloat, Int}, S)
+    # precisions outside LAPACK need GenericLinearAlgebra: loaded last, since it extends LinearAlgebra
+    @test_throws "load GenericLinearAlgebra" CoolPDLP.spectral_norm(A16, sparse(transpose(A16)); reltol = 1.0e-2, maxiter = 1000)
+    @test_throws "load GenericLinearAlgebra" CoolPDLP.spectral_norm(A, sparse(transpose(A)); reltol = 1.0e-2, maxiter = 1000)
+    @eval using GenericLinearAlgebra: GenericLinearAlgebra
+    s = Base.invokelatest(CoolPDLP.spectral_norm, A16, sparse(transpose(A16)); reltol = 1.0e-2, maxiter = 1000)
     @test s isa Float16
     @test s ≈ ref rtol = 1.0e-2
-    # BigFloat needs GenericLinearAlgebra: loaded last, since it extends LinearAlgebra
-    A = convert(SparseMatrixCSC{BigFloat, Int}, S)
-    err = try
-        CoolPDLP.spectral_norm(A, sparse(transpose(A)); reltol = 1.0e-30, maxiter = 1000)
-    catch e
-        e
-    end
-    @test err isa MethodError
-    @test occursin("load GenericLinearAlgebra", sprint(showerror, err))
-    @eval using GenericLinearAlgebra: GenericLinearAlgebra
     s = Base.invokelatest(CoolPDLP.spectral_norm, A, sparse(transpose(A)); reltol = BigFloat(1.0e-40), maxiter = 1000)
     @test s isa BigFloat
     @test s ≈ maximum(GenericLinearAlgebra.svdvals!(Matrix(A))) rtol = 1.0e-35

@@ -168,27 +168,15 @@ Base.eltype(op::KrylovOperator) = eltype(op.K)
 Base.adjoint(op::KrylovOperator) = KrylovOperator(op.Kᵀ, op.K)
 LinearAlgebra.mul!(y::AbstractVector, op::KrylovOperator, x::AbstractVector) = mul!(y, op.K, x)
 
-# SVD of the small bidiagonal matrix: LAPACK in `Float32` and `Float64` (and `Float16` through
-# `Float32`), GenericLinearAlgebra for other precisions, or a `MethodError` without it
-bidiagonal_svd(d, e) = LinearAlgebra.svd!(Bidiagonal(d, e, :L))
-bidiagonal_svd(d::Vector{Float16}, e::Vector{Float16}) = bidiagonal_svd(Float32.(d), Float32.(e))
-
-# registered in `__init__`: suggest GenericLinearAlgebra when `bidiagonal_svd` lacks a method
-function svd_error_hint(io::IO, exc::MethodError, argtypes, kwargs)
-    if exc.f === LinearAlgebra.svd! && length(argtypes) == 1 && argtypes[1] <: Bidiagonal
-        print(io, "\nCoolPDLP's `spectral_norm` needs this SVD in $(eltype(argtypes[1])): load GenericLinearAlgebra to provide it.")
-    end
-    return nothing
-end
-
 """
     spectral_norm(K, Kᵀ; reltol, maxiter)
 
 Return an iterative estimate `σ` of the spectral norm `‖K‖₂`, from a deterministic start and
-with at most `maxiter` products by each of `K` and `Kᵀ`, accepted once `K` has a singular
-value within `reltol * σ` of it. `maxiter` should not depend on the size of `K` (#95).
+with at most `maxiter` products by `K` and `maxiter + cld(maxiter, 32)` by `Kᵀ`, accepted
+once `K` has a singular value within `reltol * σ` of it. `maxiter ≥ 1` must not depend on
+the size of `K` (#95).
 
-On non-convergence, warn and return the conservative estimate `σ + residual`.
+On non-convergence, warn and return the estimate `σ + residual`, inflated by the residual bound.
 """
 function spectral_norm(
         K::AbstractMatrix{<:Number},
@@ -198,22 +186,30 @@ function spectral_norm(
     )
     T = eltype(K)
     m, n = size(K)
+    maxiter >= 1 || throw(ArgumentError("`maxiter` must be positive, got $maxiter"))
     (m == 0 || n == 0) && return zero(T)
+    # LAPACK in `Float32` and `Float64`, GenericLinearAlgebra for other precisions
+    if !hasmethod(LinearAlgebra.svd!, Tuple{Bidiagonal{T, Vector{T}}})
+        msg = "`spectral_norm` needs the SVD of a `Bidiagonal{$T}`: load GenericLinearAlgebra to provide it"
+        throw(ArgumentError(msg))
+    end
     b = copyto!(allocate(get_backend(K), T, m), randn(StableRNG(0), T, m))
+    b′ = similar(b, min(32, maxiter))
     σ, residual = zero(T), typemax(T)
     for start in 1:32:maxiter
         # restart Golub–Kahan every `k ≤ 32` steps, from the top left Ritz vector
         k = min(32, maxiter - start + 1)
         _, U, _, L = golub_kahan(KrylovOperator(K, Kᵀ), b, k; allow_breakdown = true)
         nz = nonzeros(L)  # stored column by column: `αᵢ = L[i, i]` and `βᵢ₊₁ = L[i + 1, i]`
-        F = bidiagonal_svd(nz[1:2:(2k - 1)], nz[2:2:(2k - 2)])
+        F = LinearAlgebra.svd!(Bidiagonal(nz[1:2:(2k - 1)], nz[2:2:(2k - 2)], :L))
         i = argmax(F.S)
         σ, residual = T(F.S[i]), nz[2k] * T(abs(F.V[k, i]))
         residual <= reltol * σ && return σ
-        mul!(b, view(U, :, 1:k), copyto!(similar(b, k), T.(F.U[:, i])))
+        copyto!(b′, 1, F.U, (i - 1) * k + 1, k)  # column `i` of the `k × k` matrix `F.U`
+        mul!(b, view(U, :, 1:k), view(b′, 1:k))
     end
     estimate = σ + residual
-    @warn "Spectral norm estimate did not converge within $maxiter iterations (residual $residual > $(reltol * σ)), using the conservative estimate $estimate"
+    @warn "Spectral norm estimate did not converge within $maxiter iterations (residual $residual > $(reltol * σ)), using the inflated estimate $estimate"
     return estimate
 end
 
