@@ -18,7 +18,7 @@ scalar root, found by the safeguarded Newton method of Algorithm 1.
 """
     HSDPDLP(args...; kwargs...)
 
-Shortcut for [`Algorithm{:HSDPDLP}`](@ref): H-PDLP (Lu & Tang, arXiv:2610.17695), the restarted
+Shortcut for [`Algorithm{HSDPDLP}`](@ref): H-PDLP (Lu & Tang, arXiv:2610.17695), the restarted
 reflected Halpern PDHG of [`HPDLP`](@ref) applied to a box-cone homogeneous self-dual embedding of
 the LP. Linear programs only.
 
@@ -39,8 +39,10 @@ weight stays within `[1e-4, 1e4]` with anti-windup; and the preconditioner is th
 (see [`refine_kkt_errors!`](@ref)). Infeasibility can only be reported when
 `infeasibility_tol` is not `nothing`.
 """
-function HSDPDLP(args...; kwargs...)
-    return Algorithm{:HSDPDLP}(
+abstract type HSDPDLP <: AbstractAlgorithmKind end
+
+function (::Type{HSDPDLP})(args...; kwargs...)
+    return Algorithm{HSDPDLP}(
         args...;
         invnorm_scaling = 0.998,
         necessary_decay = 0.5,
@@ -50,7 +52,7 @@ function HSDPDLP(args...; kwargs...)
 end
 
 function specific_parameters(
-        ::Val{:HSDPDLP}, ::Type{T}; reflection_coefficient = 1.0, pid_kp = 0.97, pid_ki = 0.05,
+        ::Type{HSDPDLP}, ::Type{T}; reflection_coefficient = 1.0, pid_kp = 0.97, pid_ki = 0.05,
         pid_kd = 0.0, pid_integral_discount = 0.3,
     ) where {T}
     return HalpernParameters{T}(reflection_coefficient, pid_kp, pid_ki, pid_kd, pid_integral_discount)
@@ -328,7 +330,7 @@ end
 function initialize(
         milp::MILP{T},
         sol::PrimalDualSolution{T, V},
-        algo::Algorithm{:HSDPDLP};
+        algo::Algorithm{HSDPDLP};
         starting_time::Float64
     ) where {T, V}
     hsd, γb, γc = hsd_problem(milp, sol)
@@ -365,7 +367,7 @@ Run H-PDLP until termination, with the loop structure of [`HPDLP`](@ref).
 function solve!(
         state::HSDPDLPState,
         milp::MILP,
-        algo::Algorithm{:HSDPDLP}
+        algo::Algorithm{HSDPDLP}
     )
     check_every = algo.generic.check_every
     check_every >= 2 || throw(ArgumentError("HSDPDLP needs `check_every >= 2`, got $check_every"))
@@ -388,7 +390,7 @@ return whether to stop (see [`solve!`](@ref)).
 function check_pass!(
         state::HSDPDLPState,
         milp::MILP,
-        algo::Algorithm{:HSDPDLP},
+        algo::Algorithm{HSDPDLP},
         prog = NoProgress()
     )
     hsd_step!(state, algo, Val(true))
@@ -497,7 +499,7 @@ Apply one reflected Halpern step to the iterate of the embedding, keeping `T(z)`
 With `Val(true)`, also store the fixed-point residual `‖z - T(z)‖_P` in `state.halpern.fpe`.
 """
 function hsd_step!(
-        state::HSDPDLPState, algo::Algorithm{:HSDPDLP}, ::Val{fixed_point_error}
+        state::HSDPDLPState, algo::Algorithm{HSDPDLP}, ::Val{fixed_point_error}
     ) where {fixed_point_error}
     (; Tz, z, z_anchor, hsd, ws, step_sizes, scratch, halpern) = state
     γ = algo.specific.reflection_coefficient
@@ -870,7 +872,7 @@ Restart the instances selected by [`halpern_restart_check!`](@ref): update their
 with the PI controller of the paper (§5.3), then move both their iterate and their anchor to the
 PDHG point `T(z)`, rescaled as in eq. 44. The other instances are left untouched.
 """
-function hsd_restart!(state::HSDPDLPState{T}, algo::Algorithm{:HSDPDLP}) where {T}
+function hsd_restart!(state::HSDPDLPState{T}, algo::Algorithm{HSDPDLP}) where {T}
     (; Tz, z, z_anchor, hsd, ws, step_sizes, scratch, halpern) = state
     (; restart) = halpern
     hsd_primal_weight_update!(halpern, step_sizes, ws, scratch, Tz, z_anchor, hsd, algo.specific, algo.step_size.invnorm_scaling)
