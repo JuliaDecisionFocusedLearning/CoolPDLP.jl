@@ -1,7 +1,7 @@
 """
     HPRQP(args...; kwargs...)
 
-Shortcut for [`Algorithm{:HPRQP}`](@ref): restarted Halpern Peaceman-Rachford method for convex
+Shortcut for [`Algorithm{HPRQP}`](@ref): restarted Halpern Peaceman-Rachford method for convex
 quadratic programs, after [HPR-QP](https://github.com/PolyU-IOR/HPR-QP) (Chen, Sun, Yuan, Zhang
 and Zhao, 2025).
 
@@ -22,8 +22,10 @@ Curtis-Reid, Ruiz and Pock-Chambolle scaling. Its stopping rule is also HPR-QP's
 KKT errors default to `relative_kkt = Val(:pdqp)` (infinity norms and max-type scales, see
 [`kkt_errors!`](@ref)); pass `relative_kkt = Val(:pdlp)` for the PDLP definition.
 """
-function HPRQP(args...; kwargs...)
-    return Algorithm{:HPRQP}(
+abstract type HPRQP <: AbstractAlgorithmKind end
+
+function (::Type{HPRQP})(args...; kwargs...)
+    return Algorithm{HPRQP}(
         args...;
         invnorm_scaling = 1 / sqrt(1.05),
         sufficient_decay = 0.2,
@@ -35,7 +37,7 @@ function HPRQP(args...; kwargs...)
     )
 end
 
-supports_quadratic(::Algorithm{:HPRQP}) = true
+supports_quadratic(::Algorithm{HPRQP}) = true
 
 """
     HPRQPSplitting
@@ -148,7 +150,7 @@ ray_candidates(state::HPRQPState) = ((state.sol, state.z_anchor), (state.sol, no
 function initialize(
         milp::MILP{T},
         sol::PrimalDualSolution{T, V},
-        algo::Algorithm{:HPRQP};
+        algo::Algorithm{HPRQP};
         starting_time::Float64
     ) where {T, V}
     (; A, At, Q) = milp
@@ -195,7 +197,7 @@ end
 Run the restarted Halpern Peaceman-Rachford method until termination: the fixed-point residual
 is measured on the last step before each check, after which the instances which need it restart.
 """
-function solve!(state::HPRQPState, milp::MILP, algo::Algorithm{:HPRQP})
+function solve!(state::HPRQPState, milp::MILP, algo::Algorithm{HPRQP})
     check_every = algo.generic.check_every
     check_every >= 2 || throw(ArgumentError("HPRQP needs `check_every >= 2`, got $check_every"))
     prog = init_progress("HPRQP iterations:", algo.generic.show_progress)
@@ -217,7 +219,7 @@ termination check and the restarts, and return whether to stop (see [`solve!`](@
 function check_pass!(
         state::HPRQPState,
         milp::MILP,
-        algo::Algorithm{:HPRQP},
+        algo::Algorithm{HPRQP},
         prog = NoProgress()
     )
     # as in HPR-QP (`main_update!`), the reference residual of a restart cycle is that of its
@@ -257,7 +259,7 @@ anchor. A step costs one product by each of `A` and `Aᵀ`, and two by `Q`. With
 residual is also stored in `state.halpern.fpe`.
 """
 function step!(
-        state::HPRQPState{T}, milp::MILP{T}, algo::Algorithm{:HPRQP}, ::Val{fixed_point_error},
+        state::HPRQPState{T}, milp::MILP{T}, algo::Algorithm{HPRQP}, ::Val{fixed_point_error},
     ) where {T, fixed_point_error}
     (; sol, z, z_anchor, w, w_bar, w_anchor, aty, aty_bar, aty_anchor, λ_Qv) = state
     (; step_sizes, scratch, halpern) = state
@@ -437,7 +439,7 @@ Decide, instance by instance, whether to restart, with the rules of HPR-QP (`che
 The best residual so far and the primal weight it was reached with are recorded for
 [`hprqp_sigma_update!`](@ref).
 """
-function hprqp_restart_check!(state::HPRQPState, algo::Algorithm{:HPRQP}, must_terminate)
+function hprqp_restart_check!(state::HPRQPState, algo::Algorithm{HPRQP}, must_terminate)
     (; halpern, step_sizes) = state
     (; sufficient_decay, necessary_decay) = algo.restart
     (; total) = halpern
@@ -619,7 +621,7 @@ Restart the instances selected by [`hprqp_restart_check!`](@ref): update their p
 [`hprqp_sigma_update!`](@ref), then move the iterate and the anchor to the image of the last
 step, `w` and `Aᵀy` included, and take the current residual as the reference of the next cycle.
 """
-function restart!(state::HPRQPState, milp::MILP, algo::Algorithm{:HPRQP})
+function restart!(state::HPRQPState, milp::MILP, algo::Algorithm{HPRQP})
     (; sol, z, z_anchor, w, w_bar, w_anchor, aty, aty_bar, aty_anchor) = state
     (; halpern, stats) = state
     (; restart) = halpern
