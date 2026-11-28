@@ -1,18 +1,28 @@
 """
-    Algorithm
+    AbstractAlgorithmKind
+
+Supertype of the tags `A` in [`Algorithm{A}`](@ref), one per algorithm.
+
+A new algorithm is an abstract subtype `A` of `AbstractAlgorithmKind`, which may add a method to [`specific_parameters`](@ref). Solving with it requires methods of `initialize` and `solve!` for `Algorithm{A}`, returning and updating a subtype of `AbstractState` with methods of `instance` and `nbinstances`.
+"""
+abstract type AbstractAlgorithmKind end
+
+"""
+    Algorithm{A <: AbstractAlgorithmKind}
 
 # Fields
 
 $(TYPEDFIELDS)
 """
 struct Algorithm{
-        A,
+        A <: AbstractAlgorithmKind,
         C <: ConversionParameters,
         P <: PreconditioningParameters,
         S <: StepSizeParameters,
         R <: RestartParameters,
         G <: GenericParameters,
         T <: TerminationParameters,
+        X,
     }
     conversion::C
     preconditioning::P
@@ -20,6 +30,8 @@ struct Algorithm{
     restart::R
     generic::G
     termination::T
+    "parameters that only algorithm `A` reads, built by [`specific_parameters`](@ref)"
+    specific::X
 
     function Algorithm{A}(
             conversion::C,
@@ -28,20 +40,38 @@ struct Algorithm{
             restart::R,
             generic::G,
             termination::T,
-        ) where {A, C, P, S, R, G, T}
-        return new{A, C, P, S, R, G, T}(
+            specific::X,
+        ) where {A <: AbstractAlgorithmKind, C, P, S, R, G, T, X}
+        return new{A, C, P, S, R, G, T, X}(
             conversion,
             preconditioning,
             step_size,
             restart,
             generic,
             termination,
+            specific,
         )
     end
 end
 
 """
-    Algorithm{:ALGNAME}(
+    NoParameters
+
+Placeholder for the specific parameters of an algorithm that has none.
+"""
+struct NoParameters end
+
+"""
+    specific_parameters(::Type{A}, ::Type{T}; kwargs...)
+
+Build the parameters that only algorithm `A` reads, in float type `T`, from the keyword arguments of [`Algorithm`](@ref) that the common parameters do not take.
+
+Algorithms without such parameters fall back on [`NoParameters`](@ref) and reject any extra keyword argument.
+"""
+specific_parameters(::Type{<:AbstractAlgorithmKind}, ::Type) = NoParameters()
+
+"""
+    Algorithm{A}(
         # conversion
         _T::Type{T} = Float64,
         ::Type{Ti} = Int,
@@ -59,11 +89,6 @@ end
         zero_tol = 1.0e-8,
         spectral_norm_tol = 1.0e-3,
         spectral_norm_maxiter = 1000,
-        reflection_coefficient = 1.0,
-        pid_kp = 0.99,
-        pid_ki = 0.01,
-        pid_kd = 0.0,
-        pid_integral_discount = 0.3,
         # restart
         sufficient_decay = 0.2,
         necessary_decay = 0.8,
@@ -77,10 +102,13 @@ end
         termination_reltol = 1.0e-4,
         termination_abstol = termination_reltol,
         termination_norm = L2Norm(),
+        bound_multiplier = FiniteBounds(),
         max_kkt_passes = 10^5,
         time_limit = Inf,
         relative_kkt = Val(:pdlp),
         infeasibility_tol = DEFAULT_INFEASIBILITY_TOL,
+        # specific to algorithm `A`, see `specific_parameters`
+        kwargs...
     )
 
 Constructor for algorithm configs.
@@ -88,10 +116,11 @@ Constructor for algorithm configs.
 The algorithm stops when, for every instance, the KKT errors meet
 `error ≤ termination_abstol + termination_reltol * scale` (see
 [`termination_margin!!`](@ref)), with the residuals measured in the norm `termination_norm`
-(a [`TerminationNorm`](@ref)). The default `termination_abstol = termination_reltol`
+(a [`TerminationNorm`](@ref)) and the bound multipliers given by `bound_multiplier` (a
+[`BoundMultiplier`](@ref)). The default `termination_abstol = termination_reltol`
 is the purely relative criterion `error / (1 + scale) ≤ termination_reltol`.
 
-With `infeasibility_tol` (default `1e-8`, as in PDLP), PDHG and PDLP look for infeasibility
+With `infeasibility_tol` (default `1e-8`), PDHG and PDLP look for infeasibility
 certificates at every termination check, and stop with `MOI.INFEASIBLE` or
 `MOI.DUAL_INFEASIBLE` once a ray's error is below it (see [`infeasibility_check!`](@ref)). These
 checks cost two KKT passes each, which do not count towards `max_kkt_passes`.
@@ -118,11 +147,6 @@ function Algorithm{A}(
         zero_tol = 1.0e-8,
         spectral_norm_tol = 1.0e-3,
         spectral_norm_maxiter = 1000,
-        reflection_coefficient = 1.0,
-        pid_kp = 0.99,
-        pid_ki = 0.01,
-        pid_kd = 0.0,
-        pid_integral_discount = 0.3,
         # restart
         sufficient_decay = 0.2,
         necessary_decay = 0.8,
@@ -136,11 +160,13 @@ function Algorithm{A}(
         termination_reltol = 1.0e-4,
         termination_abstol = termination_reltol,
         termination_norm = L2Norm(),
+        bound_multiplier = FiniteBounds(),
         max_kkt_passes = 10^5,
         time_limit = Inf,
         relative_kkt::Val = Val(:pdlp),
         infeasibility_tol = DEFAULT_INFEASIBILITY_TOL,
-    ) where {A, T, Ti, M, B}
+        kwargs...
+    ) where {A <: AbstractAlgorithmKind, T, Ti, M, B}
 
     conversion = ConversionParameters(
         T, Ti, M; backend,
@@ -158,11 +184,6 @@ function Algorithm{A}(
         zero_tol = _T(zero_tol),
         spectral_norm_tol = _T(spectral_norm_tol),
         spectral_norm_maxiter,
-        reflection_coefficient = _T(reflection_coefficient),
-        pid_kp = _T(pid_kp),
-        pid_ki = _T(pid_ki),
-        pid_kd = _T(pid_kd),
-        pid_integral_discount = _T(pid_integral_discount),
     )
     restart = RestartParameters(;
         sufficient_decay = _T(sufficient_decay),
@@ -176,6 +197,7 @@ function Algorithm{A}(
         record_error_history,
         time_limit,
         termination_norm,
+        bound_multiplier,
     )
     termination = TerminationParameters(;
         termination_reltol = _T(termination_reltol),
@@ -185,27 +207,31 @@ function Algorithm{A}(
         infeasibility_tol = convert_tol(_T, infeasibility_tol),
     )
 
+    specific = specific_parameters(A, _T; kwargs...)
+
     return Algorithm{A}(
         conversion,
         preconditioning,
         step_size,
         restart,
         generic,
-        termination
+        termination,
+        specific,
     )
 end
 
 function Base.show(io::IO, algo::Algorithm{A}) where {A}
-    (; conversion, preconditioning, step_size, restart, generic, termination) = algo
+    (; conversion, preconditioning, step_size, restart, generic, termination, specific) = algo
     return print(
         io, """
-        $A algorithm:
+        $(nameof(A)) algorithm:
         - $conversion
         - $preconditioning
         - $step_size
         - $restart
         - $generic
-        - $termination"""
+        - $termination
+        - $specific"""
     )
 end
 
@@ -280,13 +306,13 @@ Whether `algo` solves quadratic programs, `false` unless its algorithm declares 
 [`solve`](@ref) throws an `ArgumentError` on a quadratic program otherwise.
 """
 supports_quadratic(::Algorithm) = false
-supports_quadratic(::Algorithm{:PDHG}) = true
-supports_quadratic(::Algorithm{:PDLP}) = true
-supports_quadratic(::Algorithm{:HPDLP}) = true
+supports_quadratic(::Algorithm{PDHG}) = true
+supports_quadratic(::Algorithm{PDLP}) = true
+supports_quadratic(::Algorithm{HPDLP}) = true
 
 function check_supports_quadratic(milp::MILP, algo::Algorithm{A}) where {A}
     isquadratic(milp.Q) && !supports_quadratic(algo) &&
-        throw(ArgumentError("$A only solves linear programs"))
+        throw(ArgumentError("$(nameof(A)) only solves linear programs"))
     return nothing
 end
 
@@ -339,7 +365,7 @@ function try_solve_noconstraints!(state::AbstractState, milp::MILP, algo::Algori
     bounded_above = !any(@. (c < 0) & isinf(uv))
     if box_feasible && bounded_below && bounded_above
         @. sol.x = ifelse(c > 0, lv, ifelse(c < 0, uv, clamp(zero(eltype(lv)), lv, uv)))
-        kkt_errors!(state.stats.err, state.scratch, sol, milp, algo.termination.relative_kkt, algo.generic.termination_norm)
+        kkt_errors!(state.stats.err, state.scratch, sol, milp, algo.termination.relative_kkt, termination_rule(algo)...)
         state.stats.time_elapsed = current_time() - state.stats.starting_time
         state.stats.termination_status_code = status_code(MOI.OPTIMAL)
         state.stats.instance_status_code = batched_fill(
@@ -420,15 +446,19 @@ end
 
 Modify `state` in-place to solve the continuous relaxation of `milp` using the algorithm defined by `algo`.
 
-Unlike [`solve`](@ref), `solve!` does not look for crossed bounds (some `l > u`, see
-[`crossed_bounds`](@ref)): that check reads the bounds on the host, so it cannot run inside a
-loop compiled by Reactant. An instance with crossed bounds has no ray certificate, so `solve!`
-alone runs it to an iteration or time limit. When calling `solve!` directly (e.g. to compile it),
-call `CoolPDLP.try_solve_crossed_bounds!(state, milp)` first, outside the compiled function, and
-skip `solve!` when it returns `true`: it then marks the state `MOI.INFEASIBLE`, and otherwise
-freezes the instances of a batch which have crossed bounds.
+Unlike [`solve`](@ref), `solve!` does not look for crossed bounds (see [`crossed_bounds`](@ref)),
+a host-side check: call [`try_solve_crossed_bounds!`](@ref) first, and skip `solve!` when it
+returns `true`.
 """
 function solve! end
+
+"""
+    termination_rule(algo)
+
+The [`TerminationNorm`](@ref) and [`BoundMultiplier`](@ref) in which `algo` evaluates the KKT
+errors of its termination check, as a tuple to splat into [`kkt_errors!`](@ref).
+"""
+termination_rule(algo::Algorithm) = (algo.generic.termination_norm, algo.generic.bound_multiplier)
 
 function termination_check!(
         state::AbstractState,
@@ -437,7 +467,7 @@ function termination_check!(
     )
     (; sol, scratch, stats) = state
     update_time_elapsed!(stats, algo.generic.time_limit)
-    kkt_errors!(stats.err, scratch, sol, milp, algo.termination.relative_kkt, algo.generic.termination_norm)
+    kkt_errors!(stats.err, scratch, sol, milp, algo.termination.relative_kkt, termination_rule(algo)...)
     stats.extra_products += kkt_products(algo.termination.relative_kkt)
     # dispatches to a no-op when the detection is disabled (`state.infeas === nothing`): that
     # is a type-level choice, so it costs nothing and is resolved at trace time under Reactant

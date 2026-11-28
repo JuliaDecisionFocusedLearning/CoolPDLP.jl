@@ -9,15 +9,16 @@ using Random
 using SparseArrays
 using Test
 
-@testset "Defaults follow cuPDLPx" begin
+@testset "Defaults" begin
     algo = HPDLP()
-    @test algo isa CoolPDLP.Algorithm{:HPDLP}
+    @test algo isa CoolPDLP.Algorithm{HPDLP}
     @test algo.step_size.invnorm_scaling == 0.998
-    @test algo.step_size.reflection_coefficient == 1.0
-    @test algo.step_size.pid_kp == 0.99
-    @test algo.step_size.pid_ki == 0.01
-    @test algo.step_size.pid_kd == 0.0
-    @test algo.step_size.pid_integral_discount == 0.3
+    @test algo.specific.reflection_coefficient == 1.0
+    @test algo.specific.pid_kp == 0.99
+    @test algo.specific.pid_ki == 0.01
+    @test algo.specific.pid_kd == 0.0
+    @test algo.specific.pid_integral_discount == 0.3
+    @test_throws MethodError PDLP(; pid_kp = 0.5)
     @test algo.restart.sufficient_decay == 0.2
     @test algo.restart.necessary_decay == 0.5
     @test algo.restart.artificial_decay == 0.36
@@ -117,6 +118,28 @@ end
     @test all(isfinite, state.sol.x)
 end
 
+@testset "Primal weight control with boxed variables" begin
+    # every variable has two finite bounds, so without active-bound reduced costs the dual
+    # residual is zero for every iterate and the controller never accepts a weight update
+    rng = Xoshiro(3)
+    m, n = 15, 40
+    A = sprandn(rng, m, n, 0.3)
+    b = A * rand(rng, n)
+    milp = MILP(; c = randn(rng, n), lv = zeros(n), uv = ones(n), A, lc = b, uc = b)
+    algo = HPDLP(; check_every = 20, termination_reltol = 0.0, max_kkt_passes = 2000)
+    @test CoolPDLP.termination_rule(algo) == (L2Norm(), ActiveBounds())
+    @test CoolPDLP.termination_rule(HPDLP(; termination_norm = LInfNorm())) == (LInfNorm(), ActiveBounds())
+    @test CoolPDLP.termination_rule(HPDLP(; bound_multiplier = FiniteBounds())) == (L2Norm(), FiniteBounds())
+    @test CoolPDLP.termination_rule(PDLP()) == (L2Norm(), FiniteBounds())
+    milp_p, sol_p = preprocess(milp, PrimalDualSolution(milp), algo)
+    state = initialize(milp_p, sol_p, algo; starting_time = time())
+    ω0 = state.step_sizes.ω
+    solve!(state, milp_p, algo)
+    @test state.halpern.restarts > 1
+    @test isfinite(state.halpern.best_gap)
+    @test state.step_sizes.ω != ω0
+end
+
 @testset "Batch matches per-instance solves" begin
     # one Netlib instance with a rescaled objective per column, which keeps every instance
     # well-conditioned enough for the batched and single runs to stay comparable
@@ -180,7 +203,7 @@ end
     algo = HPDLP(; termination_reltol = 1.0e-6, bound_objective_rescaling = true)
     milp_p, sol_p = preprocess(milp, PrimalDualSolution(milp), algo)
     state = initialize(milp_p, sol_p, algo; starting_time = time())
-    # as in cuPDLPx, the rescaled problem starts from a unit primal weight
+    # the rescaled problem starts from a unit primal weight
     @test state.step_sizes.ω == 1
     sol, stats = solve(milp, algo)
     @test termination_status(stats) == MOI.OPTIMAL

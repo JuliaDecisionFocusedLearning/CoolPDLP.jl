@@ -187,10 +187,10 @@ end
 # each check, so a binding time limit would stop the two runs after different numbers of
 # iterations and make them incomparable. The KKT pass budget bounds the runtime instead.
 configs = [
-    (:PDHG, Float32, 1.0f-2, 1000, 1.0e-3),
-    (:PDLP, Float32, 1.0f-2, 1000, 1.0e-3),
-    (:PDHG, Float64, 1.0e-4, 2000, 1.0e-8),
-    (:PDLP, Float64, 1.0e-4, 2000, 1.0e-8),
+    (PDHG, Float32, 1.0f-2, 1000, 1.0e-3),
+    (PDLP, Float32, 1.0f-2, 1000, 1.0e-3),
+    (PDHG, Float64, 1.0e-4, 2000, 1.0e-8),
+    (PDLP, Float64, 1.0e-4, 2000, 1.0e-8),
 ]
 
 @testset verbose = true "$A in $T" for (A, T, termination_reltol, max_kkt_passes, rtol) in configs
@@ -256,7 +256,7 @@ sol_batch = PrimalDualSolution(milp_batch)
 end
 
 # the custom sparse formats go through the extension's `mul!` overlay rather than a dense product
-@testset verbose = true "$A with $M" for A in (:PDHG, :PDLP),
+@testset verbose = true "$A with $M" for A in (PDHG, PDLP),
         M in (GPUSparseMatrixCSR, GPUSparseMatrixELL, GPUSparseMatrixCOO)
 
     algo = CoolPDLP.Algorithm{A}(
@@ -281,7 +281,7 @@ end
 
 # the Halpern algorithms have their own loop and their own bookkeeping, whose unbatched updates
 # must not go through zero-dimensional broadcasts (see `batched_apply!!`)
-const HALPERN_ALGORITHMS = (:HPDLP, :HPRLP)
+const HALPERN_ALGORITHMS = (HPDLP, HPRLP)
 
 @testset verbose = true "$A with $M" for A in HALPERN_ALGORITHMS, M in (Matrix, GPUSparseMatrixCSR)
     algo = CoolPDLP.Algorithm{A}(
@@ -307,7 +307,7 @@ end
 
 # a quadratic objective adds products by `Q` to the steps and the KKT errors; with dense
 # matrices, a sparse `Q` stays in the CSR format of this package (see `convert_matrix`)
-const QP_ALGORITHMS = (:PDHG, :PDLP, :HPDLP, :HPRQP)
+const QP_ALGORITHMS = (PDHG, PDLP, HPDLP, :HPRQP)
 qp0 = MILP(read_instance(MarosMeszaros, "HS21")[1])
 
 @testset verbose = true "Quadratic program with $A and $M" for A in QP_ALGORITHMS,

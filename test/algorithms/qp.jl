@@ -281,10 +281,12 @@ end
 end
 
 
+abstract type NoQuadratic <: CoolPDLP.AbstractAlgorithmKind end
+
 @testset "Algorithms without quadratic support" begin
     @test all(CoolPDLP.supports_quadratic, (PDHG(), PDLP(), HPDLP()))
     # any algorithm that does not declare the support refuses a quadratic program up front
-    algo = CoolPDLP.Algorithm{:NoQuadratic}(Float64, Int, SparseMatrixCSC)
+    algo = CoolPDLP.Algorithm{NoQuadratic}(Float64, Int, SparseMatrixCSC)
     @test !CoolPDLP.supports_quadratic(algo)
     qp = MILP(; c = [1.0], Q = sparse([1.0;;]), lv = [0.0], uv = [1.0], A = sparse([1.0;;]), lc = [0.0], uc = [1.0])
     @test_throws ArgumentError solve(qp, algo)

@@ -1,10 +1,12 @@
 """
     PDHG(args...; kwargs...)
 
-Shortcut for [`Algorithm{:PDHG}`](@ref) with some defaults disabled.
+Shortcut for [`Algorithm{PDHG}`](@ref) with some defaults disabled.
 """
-function PDHG(args...; kwargs...)
-    return Algorithm{:PDHG}(
+abstract type PDHG <: AbstractAlgorithmKind end
+
+function (::Type{PDHG})(args...; kwargs...)
+    return Algorithm{PDHG}(
         args...;
         ruiz_iter = 0,
         primal_weight_damping = NaN,
@@ -56,7 +58,7 @@ end
 function initialize(
         milp::MILP{T},
         sol::PrimalDualSolution{T, V},
-        algo::Algorithm{:PDHG};
+        algo::Algorithm{PDHG};
         starting_time::Float64
     ) where {T, V}
     ω = batched_expand(sol.x, one(T))
@@ -65,7 +67,7 @@ function initialize(
     scratch = Scratch(sol)
     # the error history is seeded with the starting point, so its errors must be filled already
     err = KKTErrors(sol)
-    kkt_errors!(err, scratch, sol, milp, algo.termination.relative_kkt, algo.generic.termination_norm)
+    kkt_errors!(err, scratch, sol, milp, algo.termination.relative_kkt, termination_rule(algo)...)
     tol = algo.termination.infeasibility_tol
     stats = ConvergenceStats(err; ray = ray_buffer(sol, tol), starting_time, extra_products = 2)
     infeas = InfeasibilityWorkspace(sol, tol)
@@ -78,7 +80,7 @@ end
 function solve!(
         state::PDHGState,
         milp::MILP,
-        algo::Algorithm{:PDHG}
+        algo::Algorithm{PDHG}
     )
     prog = init_progress("PDHG iterations:", algo.generic.show_progress)
     must_terminate = false
@@ -132,39 +134,11 @@ function step!(
 end
 
 """
-    primal_dual_steps!!(op, dest, η, ω)
-
-Compute the primal (`op = /`) or dual (`op = *`) step `op(η, ω)`, column by column into `dest`.
-
-An unbatched step is computed directly rather than with `broadcast!!`: under Reactant, a
-zero-dimensional broadcast of a `Float32` division between traced numbers can fail to compile
-("Missing Julia object for global"), depending on what was compiled before it.
-"""
-primal_dual_steps!!(op::F, ::Number, η::Number, ω::Number) where {F} = op(η, ω)
-function primal_dual_steps!!(op::F, dest::AbstractVector, η::BatchedNumber, ω::BatchedNumber) where {F}
-    return broadcast!!(op, dest, η, ω)
-end
-
-"""
     dual_update(y, σ, Ax, lc, uc)
 
 Dual PDHG step `y - σ Ax - σ clamp(y / σ - Ax, -uc, -lc)` of one entry.
 """
 @inline dual_update(y, σ, Ax, lc, uc) = y - σ * Ax - σ * clamp(inv(σ) * y - Ax, -uc, -lc)
-
-"""
-    masked_dual_update!(dest, active, y, σ, Ax, lc, uc)
-
-Write the dual step [`dual_update`](@ref) of `y` into `dest`, for the active instances only.
-Spelled out without batching, so that an unbatched solve runs the same fused broadcast as before.
-"""
-function masked_dual_update!(dest::AbstractVector, ::Bool, y, σ, Ax, lc, uc)
-    @. dest = y - σ * Ax - σ * clamp(inv(σ) * y - Ax, -uc, -lc)
-    return dest
-end
-function masked_dual_update!(dest::AbstractMatrix, active, y, σ, Ax, lc, uc)
-    return masked_broadcast!(dual_update, dest, active, y, σ, Ax, lc, uc)
-end
 
 """
     pdhg_update!(sol, scratch, step_sizes, milp, active)
@@ -190,8 +164,8 @@ function pdhg_update!(
     (; η, ω) = step_sizes
     (; c, lv, uv, A, At, Q, lc, uc) = milp
 
-    τ = transpose(primal_dual_steps!!(/, scratch.b1, η, ω))
-    σ = transpose(primal_dual_steps!!(*, scratch.b2, η, ω))
+    τ = transpose(batched_apply!!(/, scratch.b1, η, ω))
+    σ = transpose(batched_apply!!(*, scratch.b2, η, ω))
 
     # xp = clamp.(x - τ * (c + Q * x - At * y), lv, uv)
     At_y = mul!(scratch.z, At, y)
@@ -202,6 +176,6 @@ function pdhg_update!(
 
     # yp = y - σ * A * (2xp - x) - σ * clamp.(inv(σ) * y - A * (2xp - x), -uc, -lc)
     A_xdiff = mul!(scratch.y, A, xdiff)
-    masked_dual_update!(y, active, y, σ, A_xdiff, lc, uc)
+    masked_broadcast!(dual_update, y, active, y, σ, A_xdiff, lc, uc)
     return sol
 end

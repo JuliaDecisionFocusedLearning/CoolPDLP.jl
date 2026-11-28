@@ -1,15 +1,15 @@
 """
     HPRLP(args...; kwargs...)
 
-Shortcut for [`Algorithm{:HPRLP}`](@ref): the Halpern Peaceman-Rachford method with semi-proximal
-terms of [HPR-LP](https://github.com/PolyU-IOR/HPR-LP) (Chen, Sun, Yuan, Zhang and Zhao,
-"HPR-LP: An implementation of an HPR method for solving linear programming", Math. Prog.
-Computation, 2025), for linear programs only.
+Shortcut for [`Algorithm{HPRLP}`](@ref): the Halpern Peaceman-Rachford method with semi-proximal
+terms of HPR-LP (Chen, Sun, Yuan, Zhang and Zhao, "HPR-LP: An implementation of an HPR
+method for solving linear programming", Mathematical Programming Computation, 2025,
+[doi:10.1007/s12532-025-00292-0](https://doi.org/10.1007/s12532-025-00292-0)), for linear
+programs only.
 
 With `T₁ = λI - AAᵀ` and `λ ≥ λ_max(AAᵀ)`, a step of HPR-LP is a PDHG step with primal step `σ`
 and dual step `1 / (λσ)`, reflected and anchored as in [`HPDLP`](@ref). What sets it apart is
-everything around the step, which follows the reference implementation rather than the paper
-where the two differ:
+everything around the step:
 
 - `λ` is `1.01` times the estimate of a power iteration on `AAᵀ` (`5000` iterations at most,
   tolerance `1e-4` on the residual, checked every `10` iterations, same random start), and grows
@@ -24,13 +24,14 @@ where the two differ:
   scaled problem;
 - the termination test reads the reduced costs `z̄` of the splitting (see [`kkt_errors!`](@ref)).
 
-Termination is only checked every `check_every` iterations, as in the paper; the reference code
-also checks it on its logging schedule.
+Termination is only checked every `check_every` iterations, as in the paper.
 
 Every instance of a batch restarts, and updates its `σ` and `λ`, on its own.
 """
-function HPRLP(args...; kwargs...)
-    return Algorithm{:HPRLP}(
+abstract type HPRLP <: AbstractAlgorithmKind end
+
+function (::Type{HPRLP})(args...; kwargs...)
+    return Algorithm{HPRLP}(
         args...;
         curtis_reid_iter = 20,
         ruiz_iter = 10,
@@ -43,6 +44,23 @@ function HPRLP(args...; kwargs...)
         kwargs...
     )
 end
+
+"""
+    HPRLPParameters
+
+Parameters of [`HPRLP`](@ref) that the other algorithms do not read.
+
+# Fields
+
+$(TYPEDFIELDS)
+"""
+struct HPRLPParameters{T <: Number}
+    "reflection coefficient `γ` of the Halpern iteration, as in [`HalpernParameters`](@ref)"
+    reflection_coefficient::T
+end
+
+specific_parameters(::Type{HPRLP}, ::Type{T}; reflection_coefficient = 1.0) where {T} =
+    HPRLPParameters{T}(reflection_coefficient)
 
 """
     HPRLPState
@@ -117,12 +135,12 @@ end
 """
     hprlp_power_iteration(A, At; maxiter = 5000, tol = 1e-4, check_every = 10)
 
-Estimate the largest eigenvalue of `AAᵀ` as `power_iteration_cpu` of HPR-LP (`utils.jl`) does:
+Estimate the largest eigenvalue of `AAᵀ` by a power iteration:
 start from `randn(MersenneTwister(1), m) .+ 1e-8`, normalize and multiply by `AAᵀ`, and every
 `check_every` iterations stop if `‖AAᵀq - λq‖ < tol` with the Rayleigh quotient `λ`.
 
-It deliberately duplicates [`spectral_norm`](@ref) so that the iterates match HPR-LP's
-bit for bit. The tolerance is absolute, as in HPR-LP: it only makes sense because the problem is
+It deliberately duplicates [`spectral_norm`](@ref) to keep this exact starting point and
+stopping rule. The tolerance is absolute: it only makes sense because the problem is
 already scaled (so that `‖A‖` is of order one) when this runs.
 """
 function hprlp_power_iteration(
@@ -153,7 +171,7 @@ end
 """
     hprlp_initial_sigma(milp)
 
-Initial penalty of HPR-LP (`allocate_workspace_cpu`): `‖b‖ / ‖c‖` on the scaled problem, where
+Initial penalty: `‖b‖ / ‖c‖` on the scaled problem, where
 `bᵢ` is the largest finite absolute bound of row `i`, or `1` if either norm is below `1e-8`.
 """
 function hprlp_initial_sigma(milp::MILP{T}) where {T}
@@ -169,7 +187,7 @@ end
 function initialize(
         milp::MILP{T},
         sol::PrimalDualSolution{T, V},
-        algo::Algorithm{:HPRLP};
+        algo::Algorithm{HPRLP};
         starting_time::Float64
     ) where {T, V}
     λ_est = hprlp_power_iteration(milp.A, milp.At)
@@ -182,11 +200,11 @@ function initialize(
     step_sizes = StepSizes(; η, ω)
     scratch = Scratch(sol)
     halpern = HalpernStats(sol, ω)
-    # the first check restarts no matter what, as in HPR-LP: with no reference residual (`Inf`),
+    # the first check restarts no matter what: with no reference residual (`Inf`),
     # the sufficient decay criterion always holds
     halpern.fpe_pending = batched_apply!!(zero, halpern.fpe_pending, halpern.fpe_pending)
     err = KKTErrors(sol)
-    kkt_errors!(err, scratch, sol, milp, algo.generic.termination_norm)
+    kkt_errors!(err, scratch, sol, milp, termination_rule(algo)...)
     tol = algo.termination.infeasibility_tol
     stats = ConvergenceStats(err; ray = ray_buffer(sol, tol), starting_time, extra_products = 2)
     return HPRLPState(;
@@ -206,7 +224,7 @@ of `check_every` steps measures the fixed-point residual on its first step (the 
 residual of the instances which just restarted) and on its last one, then checks termination,
 decides the restarts and applies them along with the update of `σ`.
 """
-function solve!(state::HPRLPState, milp::MILP, algo::Algorithm{:HPRLP})
+function solve!(state::HPRLPState, milp::MILP, algo::Algorithm{HPRLP})
     check_every = algo.generic.check_every
     check_every >= 2 || throw(ArgumentError("HPRLP needs `check_every >= 2`, got $check_every"))
     prog = init_progress("HPRLP iterations:", algo.generic.show_progress)
@@ -228,7 +246,7 @@ and return whether to stop (see [`solve!`](@ref)).
 function check_pass!(
         state::HPRLPState,
         milp::MILP,
-        algo::Algorithm{:HPRLP},
+        algo::Algorithm{HPRLP},
         prog = NoProgress()
     )
     step!(state, milp, algo, Val(:first))
@@ -278,7 +296,7 @@ end
 """
     step!(state::HPRLPState, milp, algo, Val(kind))
 
-Apply one step of HPR-LP (`kernels.jl` of HPR-LP), with `σ = η / ω` and `λσ = 1 / (η ω)`:
+Apply one step of HPR-LP, with `σ = η / ω` and `λσ = 1 / (η ω)`:
 
     x̄ = proj_[lv, uv](x + σ (Aᵀy - c))
     x̂ = 2x̄ - x
@@ -291,13 +309,13 @@ fixed-point residual, and `:last` for the last one, which measures it as well an
 reduced costs `z̄ = (x̄ - (x + σ (Aᵀy - c))) / σ` for the termination test.
 """
 function step!(
-        state::HPRLPState{T}, milp::MILP{T}, algo::Algorithm{:HPRLP}, ::Val{kind},
+        state::HPRLPState{T}, milp::MILP{T}, algo::Algorithm{HPRLP}, ::Val{kind},
     ) where {T, kind}
     (; sol, z, z_anchor, z_bar, step_sizes, scratch, halpern) = state
     (; c, lv, uv, A, At, lc, uc) = milp
     (; η, ω) = step_sizes
-    σ = transpose(primal_dual_steps!!(/, scratch.b1, η, ω))
-    σd = transpose(primal_dual_steps!!(*, scratch.b2, η, ω))
+    σ = transpose(batched_apply!!(/, scratch.b1, η, ω))
+    σd = transpose(batched_apply!!(*, scratch.b2, η, ω))
 
     # a frozen instance of a batch keeps its `(x̄, ȳ)`, `z̄` and `z` (see `active_mask`)
     active = active_mask(state.stats)
@@ -309,14 +327,14 @@ function step!(
     masked_broadcast!(hprlp_dual_step, sol.y, active, A_x_hat, z.y, σd, lc, uc)
 
     if kind === :first
-        # HPR-LP only measures the first step of a cycle after a restart
+        # only the first step of a cycle after a restart is measured
         hprlp_fixed_point_error!(state, milp, halpern.fpe_pending)
         state.stats.extra_products += 1
     elseif kind === :last
         hprlp_fixed_point_error!(state, milp, true)
         state.stats.extra_products += 1
     end
-    γ = algo.step_size.reflection_coefficient
+    γ = algo.specific.reflection_coefficient
     w = batched_apply!!(k -> (k + 1) / (k + 2), scratch.b1, halpern.inner)
     halpern_combine!(z.x, w, γ, sol.x, z_anchor.x, active)
     halpern_combine!(z.y, w, γ, sol.y, z_anchor.y, active)
@@ -354,16 +372,16 @@ end
 """
     hprlp_fixed_point_error!(state, milp, allow_growth)
 
-Measure the fixed-point residual of the last step in the metric `M` of HPR-LP
-(`compute_weighted_norm_cpu!` in `algorithm.jl` of HPR-LP), column by column, into
+Measure the fixed-point residual of the last step in the metric `M` of the
+splitting, column by column, into
 `state.halpern.fpe`. With `Δ = z - T(z)` and `σ` the primal step:
 
     ‖Δ‖²_M = σλ ‖Δy‖² + ‖Δx‖² / σ + 2 ⟨A Δx, Δy⟩
 
-If this comes out negative, `λ` underestimates the largest eigenvalue of `AAᵀ`, and HPR-LP raises
-it to `-(‖Δx‖² / σ + 2 ⟨A Δx, Δy⟩) / (σ ‖Δy‖²) × 1.05`, which also changes the steps; the residual
+If this comes out negative, `λ` underestimates the largest eigenvalue of `AAᵀ`, and it is raised
+to `-(‖Δx‖² / σ + 2 ⟨A Δx, Δy⟩) / (σ ‖Δy‖²) × 1.05`, which also changes the steps; the residual
 is then `√(-(‖Δx‖² / σ + 2 ⟨A Δx, Δy⟩) × 0.05)`. `λ` only grows where `allow_growth` holds, which
-is the case whenever HPR-LP would have measured the residual, and never for a frozen
+is the case whenever the residual is measured, and never for a frozen
 instance of a batch. Costs one product by `A`.
 """
 function hprlp_fixed_point_error!(state::HPRLPState, milp::MILP, allow_growth::BatchedNumber)
@@ -407,7 +425,7 @@ end
 """
     hprlp_sigma(restart, Δx, Δy, λ, σ, fpe, best_fpe, best_σ, rel_primal, rel_dual, rel_gap)
 
-New penalty of one instance at a check, following `update_sigma_cpu!` of HPR-LP: unchanged
+New penalty of one instance at a check: unchanged
 without a restart; otherwise, if `Δx = ‖x̄ - x⁰‖` and `Δy = ‖ȳ - y⁰‖` both lie in `(1e-16, 1e12)`,
 
     ratio = Δx / (Δy √λ)
@@ -441,11 +459,11 @@ end
     restart!(state::HPRLPState, algo)
 
 At a check: keep track of the penalty `σ` of the smallest fixed-point residual so far (whether
-or not the instance restarts, as HPR-LP does), then for the instances selected by
+or not the instance restarts), then for the instances selected by
 [`halpern_restart_check!`](@ref), update `σ` with [`hprlp_sigma`](@ref) and move both the
 iterate and the anchor to `T(z)`. Every update is masked column by column.
 """
-function restart!(state::HPRLPState{T}, algo::Algorithm{:HPRLP}) where {T}
+function restart!(state::HPRLPState{T}, algo::Algorithm{HPRLP}) where {T}
     (; sol, z, z_anchor, step_sizes, scratch, halpern, stats) = state
     (; restart, fpe) = halpern
     (; η, ω) = step_sizes

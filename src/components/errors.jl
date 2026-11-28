@@ -139,11 +139,12 @@ function absolute!!(dest::BatchedNumber, err::KKTErrors, ω::BatchedNumber, ::Va
 end
 
 """
-    kkt_errors!(err, scratch, sol, milp, relative_kkt, norm)
+    kkt_errors!(err, scratch, sol, milp, relative_kkt, norm, rule = FiniteBounds())
 
 Fill `err` with the KKT errors of `sol`, one value per column of the batch.
 
 The residuals and the norms of the bounds and the objective are measured in the [`TerminationNorm`](@ref) `norm`.
+The [`BoundMultiplier`](@ref) `rule` splits the reduced cost into the multiplier of the variable bounds and the dual residual.
 
 The errors are those of the original problem, before preconditioning and bound and objective
 rescaling. For a quadratic program, the reduced costs are `c + Q x - Aᵀ y`, the primal
@@ -157,15 +158,17 @@ with `1 + max(‖b‖∞, ‖Ax‖∞)`, `1 + max(‖c‖∞, ‖Qx‖∞, ‖A�
 `b` holds the finite constraint bounds. That costs one more product by `A` and by `Aᵀ`.
 """
 function kkt_errors!(
-        err::KKTErrors, scratch::Scratch, sol::PrimalDualSolution, milp::MILP, norm::TerminationNorm
+        err::KKTErrors, scratch::Scratch, sol::PrimalDualSolution, milp::MILP, norm::TerminationNorm,
+        rule::BoundMultiplier = FiniteBounds(),
     )
-    return kkt_errors!(err, scratch, sol, milp, Val(:pdlp), norm)
+    return kkt_errors!(err, scratch, sol, milp, Val(:pdlp), norm, rule)
 end
 function kkt_errors!(
         err::KKTErrors, scratch::Scratch, sol::PrimalDualSolution,
         z_given::Union{Nothing, AbstractVecOrMat}, milp::MILP, norm::TerminationNorm,
+        rule::BoundMultiplier = FiniteBounds(),
     )
-    return kkt_errors!(err, scratch, sol, z_given, milp, Val(:pdlp), norm)
+    return kkt_errors!(err, scratch, sol, z_given, milp, Val(:pdlp), norm, rule)
 end
 
 function kkt_errors!(
@@ -175,18 +178,19 @@ function kkt_errors!(
         milp::MILP,
         relative_kkt::Val,
         norm::TerminationNorm,
+        rule::BoundMultiplier = FiniteBounds(),
     )
-    return kkt_errors!(err, scratch, sol, nothing, milp, relative_kkt, norm)
+    return kkt_errors!(err, scratch, sol, nothing, milp, relative_kkt, norm, rule)
 end
 
 """
-    kkt_errors!(err, scratch, sol, z, milp, relative_kkt, norm)
+    kkt_errors!(err, scratch, sol, z, milp, relative_kkt, norm, rule = FiniteBounds())
 
-Same as `kkt_errors!(err, scratch, sol, milp, relative_kkt, norm)`, with the reduced costs (multipliers
-of the variable bounds) given by `z` rather than chosen as the projection of `c - Aᵀy` onto the
-multipliers that the bounds allow. `z === nothing` falls back to that projection.
+Same as `kkt_errors!(err, scratch, sol, milp, relative_kkt, norm, rule)`, with the reduced costs
+(multipliers of the variable bounds) given by `z` rather than split from `c - Aᵀy` by `rule`.
+`z === nothing` falls back to that split.
 
-[`HPRLP`](@ref) uses it with the `z̄` of its splitting, as HPR-LP does: the dual residual is then
+[`HPRLP`](@ref) uses it with the `z̄` of its splitting: the dual residual is then
 `‖c - Aᵀy - z‖` and the dual objective uses `z`. `z` is only read.
 """
 function kkt_errors!(
@@ -197,6 +201,7 @@ function kkt_errors!(
         milp::MILP{T},
         ::Val{:pdlp},
         norm::TerminationNorm,
+        rule::BoundMultiplier = FiniteBounds(),
     ) where {T}
     (; x, y) = sol
     (; c, c0, lv, uv, A, At, Q, lc, uc, D1, D2) = milp
@@ -211,7 +216,7 @@ function kkt_errors!(
     # `err.gap` holds `xᵀQx` until the gap itself is computed
     xQx = add_quadratic_gradient!!(err.gap, scratch.z, c_At_y, Q, x)
     c_At_y .+= c
-    z = bound_multipliers!(scratch.z, c_At_y, lv, uv, z_given)
+    z = bound_multipliers!(scratch.z, c_At_y, x, lv, uv, rule, z_given)
 
     primal_diff = @. scratch.y = inv(D1.diag) * (A_x - clamp(A_x, lc, uc)) / βr
     err.primal = colnorm!!(err.primal, primal_diff, norm)
@@ -255,13 +260,17 @@ function kkt_errors!(
 end
 
 """
-    bound_multipliers!(dest, c_At_y, lv, uv, z)
+    bound_multipliers!(dest, c_At_y, x, lv, uv, rule, z)
 
 Return the multipliers of the variable bounds for [`kkt_errors!`](@ref): `z` itself when given,
-otherwise the projection of the reduced costs `c_At_y`, written into `dest`.
+otherwise the part of the reduced costs `c_At_y` that the [`BoundMultiplier`](@ref) `rule`
+keeps at `x`, written into `dest`.
 """
-bound_multipliers!(dest, c_At_y, lv, uv, ::Nothing) = @. dest = proj_multiplier(c_At_y, lv, uv)
-bound_multipliers!(_, _, _, _, z::AbstractVecOrMat) = z
+function bound_multipliers!(dest, c_At_y, x, lv, uv, rule::BoundMultiplier, ::Nothing)
+    multiplier = reduced_cost_rule(rule)
+    return @. dest = multiplier(c_At_y, x, lv, uv)
+end
+bound_multipliers!(_, _, _, _, _, ::BoundMultiplier, z::AbstractVecOrMat) = z
 
 function kkt_errors!(
         err::KKTErrors,
@@ -271,6 +280,7 @@ function kkt_errors!(
         milp::MILP{T},
         ::Val{:pdqp},
         ::TerminationNorm,
+        rule::BoundMultiplier = FiniteBounds(),
     ) where {T}
     (; x, y) = sol
     (; c, c0, lv, uv, A, At, Q, lc, uc, D1, D2, bound_scale, obj_scale) = milp
@@ -306,7 +316,7 @@ function kkt_errors!(
     # dual residual, with the reduced costs `c + Qx - Aᵀy` and their projection `z`
     c_At_y = mul!(scratch.x, At, y, -1, false)
     @. c_At_y += c + scratch.z
-    z = bound_multipliers!(scratch.z, c_At_y, lv, uv, z_given)
+    z = bound_multipliers!(scratch.z, c_At_y, x, lv, uv, rule, z_given)
     # only `z` is needed for the dual objective below, so the residual overwrites the reduced costs
     @. c_At_y = inv(D2.diag) * (c_At_y - z)
     err.dual = colnorm!!(err.dual, c_At_y, LInfNorm())

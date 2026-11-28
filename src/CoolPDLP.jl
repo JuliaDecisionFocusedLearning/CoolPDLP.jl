@@ -74,7 +74,8 @@ export PrimalDualSolution
 export preprocess, initialize, solve, solve!
 export PDHG, PDLP, HPDLP, HPRLP, HPRQP
 export TerminationNorm, L2Norm, LInfNorm
-@public Algorithm
+export BoundMultiplier, FiniteBounds, ActiveBounds
+@public Algorithm, AbstractAlgorithmKind, specific_parameters, NoParameters
 @public KKTErrors, relative, matrix_products
 @public termination_status
 export is_feasible, objective_value
