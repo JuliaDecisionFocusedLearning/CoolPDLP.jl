@@ -24,8 +24,8 @@ using Test
     @test_throws ArgumentError MILP(;
         c = Float32.(c), lv, uv, A, At, lc, uc,
     )
-    # the matrices may be in another precision, but a floating-point one
-    @test_throws ArgumentError MILP(; c, lv, uv, A = round.(Int, A), lc, uc)
+    # the matrices may have another element type, as long as it promotes to the vectors' one
+    @test MILP(; c, lv, uv, A = round.(Int, A), lc, uc) isa MILP{Float64}
     @test MILP(; c, lv, uv, A = Float32.(A), lc, uc).At isa SparseMatrixCSC{Float32}
     @test_throws ArgumentError MILP(; c, lv, uv, A = Float32.(A), At, lc, uc)
     # any number type shared by the vectors and the matrices is accepted

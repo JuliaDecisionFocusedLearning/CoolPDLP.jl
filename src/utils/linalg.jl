@@ -169,22 +169,24 @@ Base.adjoint(op::KrylovOperator) = KrylovOperator(op.Kᵀ, op.K)
 LinearAlgebra.mul!(y::AbstractVector, op::KrylovOperator, x::AbstractVector) = mul!(y, op.K, x)
 
 """
-    spectral_norm(K, Kᵀ; reltol, maxiter)
+    spectral_norm(K, Kᵀ, T = eltype(K); reltol, maxiter)
 
 Return an iterative estimate `σ` of the spectral norm `‖K‖₂`, from a deterministic start and
 with at most `maxiter` products by `K` and `maxiter + cld(maxiter, 32)` by `Kᵀ`, accepted
 once `K` has a singular value within `reltol * σ` of it. `maxiter ≥ 1` must not depend on
 the size of `K` (#95).
 
+The iterations use vectors with element type `T`, which may be wider than `eltype(K)`.
+
 On non-convergence, warn and return the estimate `σ + residual`, inflated by the residual bound.
 """
 function spectral_norm(
         K::AbstractMatrix{<:Number},
-        Kᵀ::AbstractMatrix{<:Number};
+        Kᵀ::AbstractMatrix{<:Number},
+        ::Type{T} = eltype(K);
         reltol::Number,
         maxiter::Integer,
-    )
-    T = eltype(K)
+    ) where {T <: Number}
     m, n = size(K)
     maxiter >= 1 || throw(ArgumentError("`maxiter` must be positive, got $maxiter"))
     (m == 0 || n == 0) && return zero(T)

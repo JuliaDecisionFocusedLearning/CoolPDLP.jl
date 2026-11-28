@@ -108,24 +108,23 @@ struct MILP{
 
         # batching mixes container types (a shared bound is a vector next to a batched
         # matrix), so only the element type and the backend can be required to match
-        # the matrices may be stored in another floating-point precision than the vectors
-        # (mixed precision), but must agree with each other
+        # the matrices may be stored in another element type than the vectors (e.g. a lower
+        # precision, or a constant matrix next to `ForwardDiff.Dual` vectors), as long as
+        # their products promote to the vectors' type, but must agree with each other
         numbers = (c, lv, uv, lc, uc, D1, D2)
         matrices = (A, At)
         # `eltype` of the values rather than of their types: a matrix-free operator may only
         # define the former
         T = promote_type(map(eltype, numbers)...)
         Tm = promote_type(map(eltype, matrices)...)
-        if !isconcretetype(T) || !isconcretetype(Tm)
-            throw(ArgumentError("Abstract element type $T or $Tm"))
+        if !isconcretetype(T)
+            throw(ArgumentError("Abstract vector element type $T"))
+        elseif !isconcretetype(Tm)
+            throw(ArgumentError("Abstract matrix element type $Tm"))
         elseif !all(x -> eltype(x) === T, numbers)
             throw(ArgumentError("Element type not consistent: $(map(eltype, numbers))"))
         elseif !all(x -> eltype(x) === Tm, matrices)
             throw(ArgumentError("Matrix element type not consistent: $(map(eltype, matrices))"))
-        elseif Tm !== T && !(T <: AbstractFloat && Tm <: AbstractFloat)
-            # any number type works when it is shared (e.g. `ForwardDiff.Dual` or `Rational`),
-            # but only a floating-point precision can be lowered
-            throw(ArgumentError("Matrix element type $Tm differs from $T, and they are not both floating-point types"))
         end
 
         common_backend(c, lv, uv, A, At, lc, uc, D1, D2)
