@@ -170,10 +170,11 @@ LinearAlgebra.mul!(y::AbstractVector, op::KrylovOperator, x::AbstractVector) = m
     spectral_norm(K, Kᵀ; reltol, maxiter)
 
 Return an iterative estimate `σ` of the spectral norm `‖K‖₂`, from a deterministic start and
-with at most `maxiter` products by each of `K` and `Kᵀ`, accepted once `K` has a singular
-value within `reltol * σ` of it. `maxiter` should not depend on the size of `K` (#95).
+with at most `maxiter` products by `K` and `maxiter + cld(maxiter, 32)` by `Kᵀ`, accepted
+once `K` has a singular value within `reltol * σ` of it. `maxiter ≥ 1` must not depend on
+the size of `K` (#95).
 
-On non-convergence, warn and return the conservative estimate `σ + residual`.
+On non-convergence, warn and return the estimate `σ + residual`, inflated by the residual bound.
 """
 function spectral_norm(
         K::AbstractMatrix{<:Number},
@@ -183,6 +184,7 @@ function spectral_norm(
     )
     T = eltype(K)
     m, n = size(K)
+    maxiter >= 1 || throw(ArgumentError("`maxiter` must be positive, got $maxiter"))
     (m == 0 || n == 0) && return zero(T)
     # LAPACK in `Float32` and `Float64`, GenericLinearAlgebra for other precisions
     if !hasmethod(LinearAlgebra.svd!, Tuple{Bidiagonal{T, Vector{T}}})
@@ -201,10 +203,11 @@ function spectral_norm(
         i = argmax(F.S)
         σ, residual = T(F.S[i]), nz[2k] * T(abs(F.V[k, i]))
         residual <= reltol * σ && return σ
-        mul!(b, view(U, :, 1:k), copyto!(view(b′, 1:k), view(F.U, :, i)))
+        copyto!(b′, 1, F.U, (i - 1) * k + 1, k)  # column `i` of the `k × k` matrix `F.U`
+        mul!(b, view(U, :, 1:k), view(b′, 1:k))
     end
     estimate = σ + residual
-    @warn "Spectral norm estimate did not converge within $maxiter iterations (residual $residual > $(reltol * σ)), using the conservative estimate $estimate"
+    @warn "Spectral norm estimate did not converge within $maxiter iterations (residual $residual > $(reltol * σ)), using the inflated estimate $estimate"
     return estimate
 end
 
