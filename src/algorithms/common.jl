@@ -303,13 +303,13 @@ Whether `algo` solves quadratic programs, `false` unless its algorithm declares 
 [`solve`](@ref) throws an `ArgumentError` on a quadratic program otherwise.
 """
 supports_quadratic(::Algorithm) = false
-supports_quadratic(::Algorithm{:PDHG}) = true
-supports_quadratic(::Algorithm{:PDLP}) = true
-supports_quadratic(::Algorithm{:HPDLP}) = true
+supports_quadratic(::Algorithm{PDHG}) = true
+supports_quadratic(::Algorithm{PDLP}) = true
+supports_quadratic(::Algorithm{HPDLP}) = true
 
 function check_supports_quadratic(milp::MILP, algo::Algorithm{A}) where {A}
     isquadratic(milp.Q) && !supports_quadratic(algo) &&
-        throw(ArgumentError("$A only solves linear programs"))
+        throw(ArgumentError("$(nameof(A)) only solves linear programs"))
     return nothing
 end
 
