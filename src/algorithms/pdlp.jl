@@ -3,7 +3,7 @@
 
 Shortcut for [`Algorithm{PDLP}`](@ref).
 
-Unlike `Algorithm{:PDLP}`, it defaults to `curtis_reid_iter = 20`, as in HPR-LP.
+Unlike `Algorithm{PDLP}`, it defaults to `curtis_reid_iter = 20`, as in HPR-LP.
 """
 abstract type PDLP <: AbstractAlgorithmKind end
 
