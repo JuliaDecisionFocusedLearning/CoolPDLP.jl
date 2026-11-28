@@ -26,6 +26,8 @@ criterion of the paper.
 """
 abstract type HPDLP <: AbstractAlgorithmKind end
 
+supports_quadratic(::Algorithm{HPDLP}) = true
+
 function (::Type{HPDLP})(args...; kwargs...)
     return Algorithm{HPDLP}(
         args...;
