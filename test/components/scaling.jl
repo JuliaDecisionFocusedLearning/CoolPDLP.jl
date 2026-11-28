@@ -160,14 +160,3 @@ end
             objective_value(sol_i.x, instance(milp_batch, i)) rtol = 1.0e-4
     end
 end
-
-@testset "Generic column access on dense matrices" begin
-    A = [2.0 0.0; 0.0 8.0; 4.0 -1.0]
-    As = sparse(A)
-    for j in 1:2
-        # the dense fallbacks agree with the sparse methods, zeros being skipped
-        @test CoolPDLP.curtis_reid_mean(A, j, [0.1, 0.2, 0.3]) ≈
-            CoolPDLP.curtis_reid_mean(As, j, [0.1, 0.2, 0.3])
-    end
-    @test CoolPDLP.curtis_reid_mean(A, 1, zeros(3)) ≈ -(log(2.0) + log(4.0)) / 2
-end

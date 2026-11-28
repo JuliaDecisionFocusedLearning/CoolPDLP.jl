@@ -210,10 +210,6 @@ function column_entries(A::SparseMatrixCSC, j::Integer)
     rg = nzrange(A, j)
     return view(nonzeros(A), rg), view(rowvals(A), rg)
 end
-function column_entries(A::AbstractMatrix, j::Integer)
-    idx = findall(!iszero, view(A, :, j))
-    return view(A, idx, j), idx
-end
 
 """
     AbstractRescaling
