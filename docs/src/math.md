@@ -167,12 +167,14 @@ The Ruiz iteration alternately rescales each row and each column of $A$ by the s
 
 The diagonal preconditioner chains the following stages in this order, each acting on the matrix scaled by the previous ones:
 
-- `curtis_reid_iter` rounds of Curtis–Reid least-squares scaling, which minimizes $\sum_{ij} (\log|a_{ij}| + r_i + s_j)^2$ over the nonzeros by block coordinate descent (not the faster conjugate-gradient method of Curtis and Reid, so it may stop short of the minimum on badly scaled matrices);
+- `curtis_reid_iter` rounds of Curtis–Reid least-squares scaling, which minimizes $\sum_{ij} (\log|a_{ij}| + r_i + s_j)^2$ over the nonzeros by block coordinate descent (not the faster conjugate-gradient method of Curtis and Reid, so it may stop short of the minimum on badly scaled matrices; the minimizer is only defined up to adding a constant to $r$ and subtracting it from $s$ on each connected block of $A$), following
+  > Curtis, A. R., and J. K. Reid. "On the automatic scaling of matrices for Gaussian elimination." *IMA Journal of Applied Mathematics* 10.1 (1972): 118–124. [doi:10.1093/imamat/10.1.118](https://doi.org/10.1093/imamat/10.1.118)
+
 - `ruiz_iter` Ruiz passes and the Pock–Chambolle step above.
 
 Curtis–Reid runs 20 rounds by default, and its factors are clamped to $[10^{-20}, 10^{20}]$.
 
-With `bound_objective_rescaling = BoundObjectiveRescaling()` (the default is `NoRescaling()`), the preconditioned bounds are then multiplied by $\beta = 1 / (1 + \|b\|_2)$ and the objective by $\gamma = 1 / (1 + \|c\|_2)$, per instance.
+With `bound_objective_rescaling = BoundObjectiveRescaling()` (the default is `NoRescaling()`), the preconditioned constraint and variable bounds are then multiplied by $\beta = 1 / (1 + \|b\|_2)$, where $b$ combines the constraint bounds only, and the objective by $\gamma = 1 / (1 + \|c\|_2)$, per instance.
 A solution $(x, y)$ of the original problem becomes $(\beta x, \gamma y)$, and errors and solutions are still reported for the original problem.
 
 The factors of the stages multiply: if stage $k$ produces $D_1^{(k)}, D_2^{(k)}$, the final scaling is

@@ -172,6 +172,9 @@ const SCALING_FACTOR_BOUNDS = (1.0e-20, 1.0e20)
 
 Curtis-Reid least-squares scaling by `iterations` rounds of block coordinate descent (see the
 math page of the documentation): the scaled matrix is `Diagonal(exp.(r)) * A * Diagonal(exp.(s))`.
+
+Reference: A. R. Curtis and J. K. Reid, "On the automatic scaling of matrices for Gaussian
+elimination", IMA Journal of Applied Mathematics 10 (1972), 118–124.
 """
 function curtis_reid_preconditioner(cons::ConstraintMatrix{T}; iterations::Integer) where {T}
     (; A, At) = cons
