@@ -158,6 +158,16 @@ end
     end
 end
 
+@testset "Spectral norm of a lower-precision matrix" begin
+    S = sprandn(Xoshiro(6), 30, 40, 0.2)
+    A16 = convert(SparseMatrixCSC{Float16, Int}, S)
+    ref = opnorm(Matrix{Float64}(A16), 2)
+    # vectors in `Float64`, so neither the tolerance nor the SVD is limited by `Float16`
+    s = @test_logs CoolPDLP.spectral_norm(A16, sparse(transpose(A16)), Float64; reltol = 1.0e-6, maxiter = 1000)
+    @test s isa Float64
+    @test s ≈ ref rtol = 1.0e-5
+end
+
 @testset "Spectral norm in other precisions" begin
     S = sprandn(Xoshiro(6), 30, 40, 0.2)
     ref = opnorm(Matrix(S), 2)

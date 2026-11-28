@@ -35,6 +35,34 @@ function set_eltype(::Type{T}, milp::MILP) where {T}
 end
 
 """
+    set_matrix_eltype(Tm, milp)
+
+Change the element type of the matrices `A` and `At` inside `milp` to `Tm`, leaving the
+vectors alone. Throw an `ArgumentError` if a stored entry is not finite after rounding
+(e.g. above `floatmax(Float16)`).
+"""
+function set_matrix_eltype(::Type{Tm}, milp::MILP) where {Tm}
+    (;
+        c, c0, lv, uv, A, At, lc, uc, D1, D2,
+        int_var, var_names, con_names, dataset, name, path,
+    ) = milp
+    A_Tm = set_eltype(Tm, A)
+    if !all(isfinite, stored_values(A_Tm))
+        throw(ArgumentError("Rounding the constraint matrix to $Tm gives non-finite entries"))
+    end
+    return MILP(;
+        c, c0, lv, uv,
+        A = A_Tm,
+        At = set_eltype(Tm, At),
+        lc, uc, D1, D2,
+        int_var, var_names, con_names, dataset, name, path
+    )
+end
+
+stored_values(A::AbstractSparseMatrix) = nonzeros(A)
+stored_values(A::AbstractMatrix) = A
+
+"""
     set_indtype(Ti, milp)
 
 Change the element type of integer containers inside `milp` to `Ti`.

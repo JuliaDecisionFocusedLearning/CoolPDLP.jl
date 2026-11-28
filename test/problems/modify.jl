@@ -34,6 +34,17 @@ milp, sol = CoolPDLP.random_milp_and_sol(10, 20, 0.4)
     @test sol_f32 isa PrimalDualSolution{Float32, Vector{Float32}}
 end
 
+@testset "Set matrix element type" begin
+    milp_f32 = CoolPDLP.set_matrix_eltype(Float32, milp)
+    @test milp_f32 isa MILP{Float64}
+    @test milp_f32.A isa SparseMatrixCSC{Float32, Int}
+    # an entry above `floatmax(Float16)` overflows to `Inf`
+    A = copy(milp.A)
+    A.nzval[1] = 1.0e5
+    milp_big = MILP(; milp.c, milp.lv, milp.uv, A, milp.lc, milp.uc)
+    @test_throws "non-finite" CoolPDLP.set_matrix_eltype(Float16, milp_big)
+end
+
 @testset "Relax" begin
     milp_int = MILP(;
         milp.c, milp.lv, milp.uv, milp.A, milp.lc, milp.uc,
