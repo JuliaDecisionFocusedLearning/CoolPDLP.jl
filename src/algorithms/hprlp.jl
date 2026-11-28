@@ -23,6 +23,8 @@ everything around the step:
   `α = 1`, then by `1 / (1 + ‖b‖)` and `1 / (1 + ‖c‖)`, and `σ` starts at `‖b‖ / ‖c‖` of the
   scaled problem;
 - the termination test reads the reduced costs `z̄` of the splitting (see [`kkt_errors!`](@ref)).
+  `bound_multiplier` therefore does not apply to that test: `z̄` is an iterate of the method,
+  not a split of `c - Aᵀy`. It still applies to the initial KKT errors.
 
 Termination is only checked every `check_every` iterations, as in the paper.
 
