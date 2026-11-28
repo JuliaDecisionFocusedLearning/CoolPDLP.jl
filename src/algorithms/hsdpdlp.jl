@@ -346,7 +346,7 @@ function initialize(
     scratch = Scratch(sol)
     halpern = HalpernStats(sol, ω)
     err = KKTErrors(sol)
-    kkt_errors!(err, scratch, sol, milp, algo.generic.termination_norm)
+    kkt_errors!(err, scratch, sol, milp, termination_rule(algo)...)
     tol = algo.termination.infeasibility_tol
     newton = HSDStats(batched_fill(err.primal, zero(eltype(err.primal))))
     stats = ConvergenceStats(
@@ -421,6 +421,8 @@ where the last primal projection put `x` on a bound and `q` has the sign of a mu
 bound, zero elsewhere. Where `Π_R(q)` charges a nonzero multiplier of an inactive bound to the
 gap, this one charges it to the dual residual instead. The errors of the better candidate end up
 in `state.stats.err`. Costs three products by `A` or `Aᵀ`.
+`r_act` is given to [`kkt_errors!`](@ref) as is, so `bound_multiplier` only selects the first
+candidate.
 
 A frozen instance of a batch keeps its `r_act`, hence its errors.
 """
