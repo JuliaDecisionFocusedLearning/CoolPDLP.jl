@@ -180,7 +180,7 @@ return whether to stop.
 function check_pass!(
         state::PDLPState,
         milp::MILP,
-        algo::Algorithm{:PDLP},
+        algo::Algorithm{PDLP},
         prog = NoProgress()
     )
     @trace for _ in 1:(algo.generic.check_every - 1)

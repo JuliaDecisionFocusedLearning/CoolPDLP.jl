@@ -101,7 +101,7 @@ Run `check_every` iterations, then the termination check, and return whether to 
 function check_pass!(
         state::PDHGState,
         milp::MILP,
-        algo::Algorithm{:PDHG},
+        algo::Algorithm{PDHG},
         prog = NoProgress()
     )
     @trace for _ in 1:(algo.generic.check_every - 1)
