@@ -5,6 +5,8 @@ Shortcut for [`Algorithm{PDHG}`](@ref) with some defaults disabled.
 """
 abstract type PDHG <: AbstractAlgorithmKind end
 
+supports_quadratic(::Algorithm{PDHG}) = true
+
 function (::Type{PDHG})(args...; kwargs...)
     return Algorithm{PDHG}(
         args...;
