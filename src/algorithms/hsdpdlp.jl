@@ -51,11 +51,12 @@ function (::Type{HSDPDLP})(args...; kwargs...)
     )
 end
 
+# the controller is PI only, so `pid_kd` is not accepted
 function specific_parameters(
         ::Type{HSDPDLP}, ::Type{T}; reflection_coefficient = 1.0, pid_kp = 0.97, pid_ki = 0.05,
-        pid_kd = 0.0, pid_integral_discount = 0.3,
+        pid_integral_discount = 0.3,
     ) where {T}
-    return HalpernParameters{T}(reflection_coefficient, pid_kp, pid_ki, pid_kd, pid_integral_discount)
+    return HalpernParameters{T}(reflection_coefficient, pid_kp, pid_ki, 0, pid_integral_discount)
 end
 
 "relative tolerance `ϵ_N` of the safeguarded Newton method (the paper's `1e-6` stalls the outer iteration)"
@@ -421,8 +422,8 @@ where the last primal projection put `x` on a bound and `q` has the sign of a mu
 bound, zero elsewhere. Where `Π_R(q)` charges a nonzero multiplier of an inactive bound to the
 gap, this one charges it to the dual residual instead. The errors of the better candidate end up
 in `state.stats.err`. Costs three products by `A` or `Aᵀ`.
-`r_act` is given to [`kkt_errors!`](@ref) as is, so `bound_multiplier` only selects the first
-candidate.
+`r_act` is given to [`kkt_errors!`](@ref) as a [`GivenMultipliers`](@ref), so `bound_multiplier`
+only selects the first candidate.
 
 A frozen instance of a batch keeps its `r_act`, hence its errors.
 """
@@ -432,7 +433,7 @@ function refine_kkt_errors!(state::HSDPDLPState, milp::MILP, norm::TerminationNo
     At_y = mul!(scratch.x, At, sol.y)
     τr = transpose(Tz.τ)
     masked_broadcast!(active_reduced_cost, r_act, active_mask(stats), c, At_y, Tz.xy.x, hsd.lv, hsd.uv, τr)
-    kkt_errors!(err_act, scratch, sol, r_act, milp, norm)
+    kkt_errors!(err_act, scratch, sol, milp, norm, GivenMultipliers(r_act))
     stats.extra_products += 3
     keep_smaller_errors!(stats.err, err_act, scratch)
     return nothing

@@ -15,6 +15,11 @@ using Test
     @test_throws ArgumentError solve(milp, HSDPDLP(; check_every = 1))
 end
 
+@testset "PI controller" begin
+    @test HSDPDLP().specific.pid_kd == 0
+    @test_throws MethodError HSDPDLP(; pid_kd = 0.5)
+end
+
 """
     random_bounds(rng, k)
 
