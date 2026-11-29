@@ -29,11 +29,12 @@ function update_time_elapsed!(stats, time_limit)
 end
 
 """
-    DEFAULT_INFEASIBILITY_TOL
+    default_infeasibility_tol(T)
 
-Default `infeasibility_tol` of [`TerminationParameters`](@ref) and [`Algorithm`](@ref).
+Default `infeasibility_tol` of [`TerminationParameters`](@ref) and [`Algorithm`](@ref): `1e-8`,
+or `√eps(T)` in a precision lower than `Float64`, where the ray errors cannot get below `1e-8`.
 """
-const DEFAULT_INFEASIBILITY_TOL = 1.0e-8
+default_infeasibility_tol(::Type{T}) where {T} = ifelse(eps(T) > eps(Float64), sqrt(eps(T)), T(1.0e-8))
 
 """
     TerminationParameters
@@ -50,7 +51,7 @@ $(TYPEDFIELDS)
     "maximum number of multiplications by both the KKT matrix `K` and its transpose `Kᵀ`"
     max_kkt_passes::I
     "relative tolerance for infeasibility certificates, see [`infeasibility_check!`](@ref); `nothing` disables the detection"
-    infeasibility_tol::E = oftype(termination_reltol, DEFAULT_INFEASIBILITY_TOL)
+    infeasibility_tol::E = default_infeasibility_tol(typeof(termination_reltol))
 end
 
 function Base.show(io::IO, params::TerminationParameters)
@@ -147,7 +148,9 @@ end
 Total number of products by `A` or `Aᵀ` made by the solver: two per KKT pass and per KKT pass
 of the infeasibility checks (`stats.ray_passes`), plus `stats.extra_products`, which counts every
 other product (initial KKT errors, termination and restart checks). It is comparable across
-algorithms, whereas `kkt_passes` leaves out the work that differs between them.
+algorithms, whereas `kkt_passes` leaves out the work that differs between them. For an instance
+of a batch, the last two terms are those of the whole batch, which counts on until every
+instance has terminated.
 """
 matrix_products(stats::ConvergenceStats) = 2 * (stats.kkt_passes + stats.ray_passes) + stats.extra_products
 

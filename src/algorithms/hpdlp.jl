@@ -21,8 +21,8 @@ Unlike [`PDLP`](@ref), every instance of a batch restarts on its own, so
 Its default `bound_multiplier` is [`ActiveBounds`](@ref): the primal weight controller reads
 the ratio of the relative dual and primal residuals, and with [`FiniteBounds`](@ref) the dual
 residual is zero for every iterate of a problem whose variables are all boxed, so the primal
-weight never moves there. `bound_multiplier = FiniteBounds()` gives back the termination
-criterion of the paper.
+weight never moves there. cuPDLPx avoids this too: it takes the reduced costs from the
+projection of its primal step, so they only act where a variable is on a bound, as here.
 """
 abstract type HPDLP <: AbstractAlgorithmKind end
 
@@ -96,6 +96,8 @@ mutable struct HalpernStats{T <: BatchedNumber, B <: BatchedNumber, I <: Number}
     fpe_pending::B
     "whether the instance restarted at the last check"
     restart::B
+    "whether the PID update applied at the last restart, rather than the fallback to `best_ω`"
+    pid_valid::B
     "discounted sum of the PID errors"
     pid_error_sum::T
     "PID error at the last restart"
@@ -113,7 +115,7 @@ function HalpernStats(sol::PrimalDualSolution{T}, ω::BatchedNumber) where {T}
     return HalpernStats(
         num(0), 0, num(0),
         num(Inf), num(Inf), num(Inf),
-        batched_expand(sol.x, true), batched_expand(sol.x, false),
+        batched_expand(sol.x, true), batched_expand(sol.x, false), batched_expand(sol.x, false),
         num(0), num(0), num(0),
         copy(ω), num(Inf),
     )
@@ -129,6 +131,7 @@ function instance(stats::HalpernStats, i::Int)
         instance_num(stats.fpe_last, i),
         instance_num(stats.fpe_pending, i),
         instance_num(stats.restart, i),
+        instance_num(stats.pid_valid, i),
         instance_num(stats.pid_error_sum, i),
         instance_num(stats.pid_last_error, i),
         instance_num(stats.pid_error, i),
@@ -464,38 +467,40 @@ function pid_update!(
     Δx = colnorm!!(scratch.b1, @. scratch.x = sol.x - z_anchor.x)
     Δy = colnorm!!(scratch.b2, @. scratch.y = sol.y - z_anchor.y)
 
-    function valid(Δx, Δy, p, ps, d, ds)
-        ratio = (d / ds) / (p / ps)
-        return (Δx > 1.0e-16) & (Δy > 1.0e-16) & (Δx < 1.0e12) & (Δy < 1.0e12) &
-            (ratio > 1.0e-8) & (ratio < 1.0e8)
-    end
     # the logarithms are guarded so that a degenerate instance gives a finite, unused value
     safelog(a) = log(ifelse(a > zero(a), a, one(a)))
 
+    # the guards of cuPDLPx, on the distances and on the ratio of the relative residuals
+    halpern.pid_valid = batched_apply!!(
+        halpern.pid_valid, restart, Δx, Δy, primal, primal_scale, dual, dual_scale,
+    ) do r, Δx, Δy, p, ps, d, ds
+        ratio = (d / ds) / (p / ps)
+        r & (Δx > 1.0e-16) & (Δy > 1.0e-16) & (Δx < 1.0e12) & (Δy < 1.0e12) &
+            (ratio > 1.0e-8) & (ratio < 1.0e8)
+    end
     halpern.pid_error = batched_apply!!(
         halpern.pid_error, Δx, Δy, step_sizes.ω,
     ) do Δx, Δy, w
         safelog(Δy) - safelog(Δx) - log(w)
     end
+    (; pid_valid) = halpern
     step_sizes.ω = batched_apply!!(
-        step_sizes.ω, restart, Δx, Δy, primal, primal_scale, dual, dual_scale,
+        step_sizes.ω, restart, pid_valid,
         step_sizes.ω, halpern.pid_error, halpern.pid_error_sum, halpern.pid_last_error, halpern.best_ω,
-    ) do r, Δx, Δy, p, ps, d, ds, w, e, s, l, best
+    ) do r, ok, w, e, s, l, best
         s_new = pid_integral_discount * s + e
         w_new = w * exp(pid_kp * e + pid_ki * s_new + pid_kd * (e - l))
-        ifelse(r, ifelse(valid(Δx, Δy, p, ps, d, ds), w_new, best), w)
+        ifelse(r, ifelse(ok, w_new, best), w)
     end
     halpern.pid_error_sum = batched_apply!!(
-        halpern.pid_error_sum, restart, Δx, Δy, primal, primal_scale, dual, dual_scale,
-        halpern.pid_error, halpern.pid_error_sum,
-    ) do r, Δx, Δy, p, ps, d, ds, e, s
-        ifelse(r, ifelse(valid(Δx, Δy, p, ps, d, ds), pid_integral_discount * s + e, zero(s)), s)
+        halpern.pid_error_sum, restart, pid_valid, halpern.pid_error, halpern.pid_error_sum,
+    ) do r, ok, e, s
+        ifelse(r, ifelse(ok, pid_integral_discount * s + e, zero(s)), s)
     end
     halpern.pid_last_error = batched_apply!!(
-        halpern.pid_last_error, restart, Δx, Δy, primal, primal_scale, dual, dual_scale,
-        halpern.pid_error, halpern.pid_last_error,
-    ) do r, Δx, Δy, p, ps, d, ds, e, l
-        ifelse(r, ifelse(valid(Δx, Δy, p, ps, d, ds), e, zero(l)), l)
+        halpern.pid_last_error, restart, pid_valid, halpern.pid_error, halpern.pid_last_error,
+    ) do r, ok, e, l
+        ifelse(r, ifelse(ok, e, zero(l)), l)
     end
 
     # remember the weight which balances the relative residuals best, for the fallback above;
