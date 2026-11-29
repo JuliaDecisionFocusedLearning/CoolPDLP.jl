@@ -285,7 +285,7 @@ function hprlp_termination_check!(
         milp::MILP, params::TerminationParameters, generic::GenericParameters,
     )
     update_time_elapsed!(stats, generic.time_limit)
-    kkt_errors!(stats.err, scratch, sol, z_bar, milp, generic.termination_norm)
+    kkt_errors!(stats.err, scratch, sol, milp, generic.termination_norm, GivenMultipliers(z_bar))
     stats.extra_products += 2
     infeasibility_check!(
         stats, infeas, scratch, (sol, z_anchor), (sol, nothing), milp, params.infeasibility_tol,
@@ -404,24 +404,30 @@ function hprlp_fixed_point_error!(state::HPRLPState, milp::MILP, allow_growth::B
     halpern.fpe = batched_apply!!(
         halpern.fpe, state.t1, state.t2, cross, state.λ, η, ω, allow_growth, active,
     ) do a, b, x, λ, η, ω, g, act
-        rest = a + 2x
-        square = η / ω * λ * b + rest
+        rest, square, grows = hprlp_growth(a, b, x, λ, η, ω, g, act)
         # both branches are evaluated, so both square roots are guarded
         grown = sqrt(max(-rest * convert(typeof(a), 0.05), zero(rest)))
-        ifelse(g & act & (square < 0), grown, sqrt(max(square, zero(square))))
+        ifelse(grows, grown, sqrt(max(square, zero(square))))
     end
     state.λ = batched_apply!!(
         state.λ, state.t1, state.t2, cross, state.λ, η, ω, allow_growth, active,
     ) do a, b, x, λ, η, ω, g, act
-        rest = a + 2x
-        square = η / ω * λ * b + rest
-        ifelse(g & act & (square < 0), -rest / (η / ω * b) * convert(typeof(a), 1.05), λ)
+        rest, _, grows = hprlp_growth(a, b, x, λ, η, ω, g, act)
+        ifelse(grows, -rest / (η / ω * b) * convert(typeof(a), 1.05), λ)
     end
     # the penalty `σ = η / ω` is kept, the steps follow the new `λ`
     state.t1 = batched_apply!!((η, ω) -> η / ω, state.t1, η, ω)
     step_sizes.η = batched_apply!!(λ -> inv(sqrt(λ)), step_sizes.η, state.λ)
     step_sizes.ω = batched_apply!!((η, σ) -> η / σ, step_sizes.ω, step_sizes.η, state.t1)
     return nothing
+end
+
+# the square `‖z - T(z)‖²_M = (η / ω) λ ‖Δy‖² + rest` of one instance, with `a = ‖Δx‖² / σ`,
+# `b = ‖Δy‖²` and `x = ⟨A Δx, Δy⟩`, and whether `λ` must grow because it is negative
+@inline function hprlp_growth(a, b, x, λ, η, ω, allow_growth, active)
+    rest = a + 2x
+    square = η / ω * λ * b + rest
+    return rest, square, allow_growth & active & (square < 0)
 end
 
 """
@@ -447,7 +453,8 @@ function hprlp_sigma(r, Δx, Δy, λ, σ, fpe, best_fpe, best_σ, p, d, g)
     # `termination_reltol = 0`): keep the estimate instead of a NaN from `0 / 0`
     fact = ifelse(best_fpe > zero(best_fpe), exp(-T(0.05) * fpe / best_fpe), one(T))
     candidate = exp(fact * log(ratio) + (1 - fact) * log(best_σ))
-    q = d / p
+    # and with both relative residuals exactly zero, the ratio `q` is neutral rather than `0 / 0`
+    q = ifelse(iszero(d) & iszero(p), one(T), d / p)
     temp = max(min(d, p), min(g, fpe))
     κ = ifelse(
         temp > T(9.0e-10),
