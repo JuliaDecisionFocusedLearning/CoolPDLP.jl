@@ -104,7 +104,7 @@ specific_parameters(::Type{<:AbstractAlgorithmKind}, ::Type) = NoParameters()
         termination_norm = L2Norm(),
         max_kkt_passes = 10^5,
         time_limit = Inf,
-        infeasibility_tol = DEFAULT_INFEASIBILITY_TOL,
+        infeasibility_tol = default_infeasibility_tol(T),
         # specific to algorithm `A`, see `specific_parameters`
         kwargs...
     )
@@ -117,7 +117,7 @@ The algorithm stops when, for every instance, the KKT errors meet
 (a [`TerminationNorm`](@ref)). The default `termination_abstol = termination_reltol`
 is the purely relative criterion `error / (1 + scale) ≤ termination_reltol`.
 
-With `infeasibility_tol` (default `1e-8`), PDHG and PDLP look for infeasibility
+With `infeasibility_tol` (see [`default_infeasibility_tol`](@ref)), PDHG and PDLP look for infeasibility
 certificates at every termination check, and stop with `MOI.INFEASIBLE` or
 `MOI.DUAL_INFEASIBLE` once a ray's error is below it (see [`infeasibility_check!`](@ref)). These
 checks cost two KKT passes each, which do not count towards `max_kkt_passes`.
@@ -159,7 +159,7 @@ function Algorithm{A}(
         termination_norm = L2Norm(),
         max_kkt_passes = 10^5,
         time_limit = Inf,
-        infeasibility_tol = DEFAULT_INFEASIBILITY_TOL,
+        infeasibility_tol = default_infeasibility_tol(T),
         kwargs...
     ) where {A <: AbstractAlgorithmKind, T, Ti, M, B}
 

@@ -129,23 +129,25 @@ configs = [(SparseMatrixCSC, CPU()), (GPUSparseMatrixCSR, JLBackend())]
     end
 end
 
-@testset "Random infeasible and unbounded LPs: $alg" for alg in algorithms
-    algo = alg(; max_kkt_passes = 10^6, show_progress = false)
+@testset "Random infeasible and unbounded LPs: $alg in $T" for alg in algorithms, T in (Float64, Float32)
+    algo = alg(T; max_kkt_passes = 10^6, show_progress = false)
+    # the rays only satisfy their conditions up to the tolerance they were certified at
+    atol = max(1.0e-6, 10 * algo.termination.infeasibility_tol)
     @testset "seed $seed" for seed in 1:5
         rng = Xoshiro(seed)
         milp = random_infeasible_lp(rng, 20, 30, 0.3)
         _, stats = solve(milp, algo)
         @test termination_status(stats) == MOI.INFEASIBLE
-        check_dual_ray(stats.ray.y, milp)
+        check_dual_ray(stats.ray.y, milp; atol)
 
         milp = random_unbounded_lp(rng, 20, 30, 0.3)
         _, stats = solve(milp, algo)
         # the random part may itself be infeasible, which takes precedence
         @test termination_status(stats) in (MOI.DUAL_INFEASIBLE, MOI.INFEASIBLE)
         if termination_status(stats) == MOI.DUAL_INFEASIBLE
-            check_primal_ray(stats.ray.x, milp)
+            check_primal_ray(stats.ray.x, milp; atol)
         else
-            check_dual_ray(stats.ray.y, milp)
+            check_dual_ray(stats.ray.y, milp; atol)
         end
     end
 end
