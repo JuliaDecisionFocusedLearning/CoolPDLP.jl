@@ -135,4 +135,7 @@ end
     # `fpe = best_fpe = 0` used to give `exp(-0.05 * 0 / 0) = NaN`
     σ = CoolPDLP.hprlp_sigma(true, 1.0, 2.0, 1.0, 0.5, 0.0, 0.0, 0.7, 1.0e-3, 1.0e-3, 1.0e-3)
     @test σ ≈ 0.5
+    # zero relative residuals used to give `q = 0 / 0 = NaN`
+    σ = CoolPDLP.hprlp_sigma(true, 1.0, 2.0, 1.0, 0.5, 0.0, 0.0, 0.7, 0.0, 0.0, 1.0e-12)
+    @test σ ≈ 0.5
 end

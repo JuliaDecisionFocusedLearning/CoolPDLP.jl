@@ -143,28 +143,6 @@ function kkt_errors!(
         err::KKTErrors,
         scratch::Scratch,
         sol::PrimalDualSolution,
-        milp::MILP,
-        norm::TerminationNorm,
-        rule::BoundMultiplier = FiniteBounds(),
-    )
-    return kkt_errors!(err, scratch, sol, nothing, milp, norm, rule)
-end
-
-"""
-    kkt_errors!(err, scratch, sol, z, milp, norm, rule = FiniteBounds())
-
-Same as `kkt_errors!(err, scratch, sol, milp, norm, rule)`, with the reduced costs (multipliers
-of the variable bounds) given by `z` rather than split from `c - Aᵀy` by `rule`.
-`z === nothing` falls back to that split.
-
-[`HPRLP`](@ref) uses it with the `z̄` of its splitting: the dual residual is then
-`‖c - Aᵀy - z‖` and the dual objective uses `z`. `z` is only read.
-"""
-function kkt_errors!(
-        err::KKTErrors,
-        scratch::Scratch,
-        sol::PrimalDualSolution,
-        z_given::Union{Nothing, AbstractVecOrMat},
         milp::MILP{T},
         norm::TerminationNorm,
         rule::BoundMultiplier = FiniteBounds(),
@@ -179,7 +157,7 @@ function kkt_errors!(
     # literals rather than `-one(T)` and `zero(T)`, which are traced under Reactant
     c_At_y = mul!(scratch.x, At, y, -1, false)
     c_At_y .+= c
-    z = bound_multipliers!(scratch.z, c_At_y, x, lv, uv, rule, z_given)
+    z = bound_multipliers!(scratch.z, c_At_y, x, lv, uv, rule)
 
     primal_diff = @. scratch.y = inv(D1.diag) * (A_x - clamp(A_x, lc, uc)) / βr
     err.primal = colnorm!!(err.primal, primal_diff, norm)
@@ -220,14 +198,14 @@ function kkt_errors!(
 end
 
 """
-    bound_multipliers!(dest, c_At_y, x, lv, uv, rule, z)
+    bound_multipliers!(dest, c_At_y, x, lv, uv, rule)
 
-Return the multipliers of the variable bounds for [`kkt_errors!`](@ref): `z` itself when given,
-otherwise the part of the reduced costs `c_At_y` that the [`BoundMultiplier`](@ref) `rule`
-keeps at `x`, written into `dest`.
+Return the multipliers of the variable bounds for [`kkt_errors!`](@ref): the part of the reduced
+costs `c_At_y` that the [`BoundMultiplier`](@ref) `rule` keeps at `x`, written into `dest`, or
+the multipliers of a [`GivenMultipliers`](@ref) rule.
 """
-function bound_multipliers!(dest, c_At_y, x, lv, uv, rule::BoundMultiplier, ::Nothing)
+function bound_multipliers!(dest, c_At_y, x, lv, uv, rule::BoundMultiplier)
     multiplier = reduced_cost_rule(rule)
     return @. dest = multiplier(c_At_y, x, lv, uv)
 end
-bound_multipliers!(_, _, _, _, _, ::BoundMultiplier, z::AbstractVecOrMat) = z
+bound_multipliers!(_, _, _, _, _, rule::GivenMultipliers) = rule.z
