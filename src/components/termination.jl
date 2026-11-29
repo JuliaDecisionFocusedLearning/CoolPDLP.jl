@@ -148,7 +148,9 @@ end
 Total number of products by `A` or `Aᵀ` made by the solver: two per KKT pass and per KKT pass
 of the infeasibility checks (`stats.ray_passes`), plus `stats.extra_products`, which counts every
 other product (initial KKT errors, termination and restart checks). It is comparable across
-algorithms, whereas `kkt_passes` leaves out the work that differs between them.
+algorithms, whereas `kkt_passes` leaves out the work that differs between them. For an instance
+of a batch, the last two terms are those of the whole batch, which counts on until every
+instance has terminated.
 """
 matrix_products(stats::ConvergenceStats) = 2 * (stats.kkt_passes + stats.ray_passes) + stats.extra_products
 
