@@ -1,12 +1,14 @@
+# `map` would not preserve structure for every `T`: on a `Diagonal` it can return a dense
+# `Matrix` (type-unstable for e.g. `BigFloat`), and on a sparse matrix it drops the stored
+# entries which round to zero (e.g. underflow in `Float16`), changing the sparsity pattern
 """
     set_eltype(T, milp)
 
 Change the element type of floating-point containers inside `milp` to `T`.
+
+If the `eltype` is already right for some parts of the input, this function is not guaranteed to return independent copies (it may alias).
 """
-set_eltype(::Type{T}, A::AbstractArray{<:AbstractFloat}) where {T} = map(T, A)
-# `map` on a `Diagonal` only keeps it diagonal if `T(0)` is zero, which inference can't
-# prove for every `T` (e.g. `BigFloat`), so it would return `Union{Diagonal, Matrix}`
-set_eltype(::Type{T}, D::Diagonal{<:AbstractFloat}) where {T} = Diagonal(set_eltype(T, D.diag))
+set_eltype(::Type{T}, A::AbstractArray{<:AbstractFloat}) where {T} = AbstractArray{T}(A)
 
 function set_eltype(::Type{T}, sol::PrimalDualSolution) where {T}
     return PrimalDualSolution(set_eltype(T, sol.x), set_eltype(T, sol.y))
