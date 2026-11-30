@@ -1,4 +1,29 @@
 """
+    BatchCompaction
+
+Whether a batch solves its last running instances as a smaller batch: [`NoCompaction`](@ref) (the
+default) or [`CompactBatch`](@ref).
+"""
+abstract type BatchCompaction end
+
+"""
+    NoCompaction()
+
+Keep every instance of a batch in the products until the whole batch stops.
+"""
+struct NoCompaction <: BatchCompaction end
+
+"""
+    CompactBatch()
+
+Once at least half of a batch of at least [`COMPACTION_MIN_BATCH`](@ref) instances has
+terminated, solve the instances still running as a smaller batch (see [`maybe_compact!`](@ref)),
+so that the frozen instances stop paying for their columns of the products. A compiled Reactant
+solve never compacts.
+"""
+struct CompactBatch <: BatchCompaction end
+
+"""
     GenericParameters
 
 Parameters that shape the solve loop itself rather than the values it computes. Under
@@ -8,13 +33,15 @@ Reactant, they are compile-time constants: see the Reactant section of the READM
 
 $(TYPEDFIELDS)
 """
-@kwdef struct GenericParameters{I <: Number, B, F <: Number, N <: TerminationNorm, R <: BoundMultiplier}
+@kwdef struct GenericParameters{I <: Number, B, F <: Number, N <: TerminationNorm, R <: BoundMultiplier, C <: BatchCompaction}
     "whether to show a progress bar"
     show_progress::B
     "frequency of restart or termination checks"
     check_every::I
     "whether or not to record error evolution"
     record_error_history::B
+    "whether a batch solves its last running instances as a smaller batch, see [`BatchCompaction`](@ref)"
+    batch_compaction::C
     "time limit in seconds (`Inf` for none); a Reactant-compiled solve only reads the clock when it is finite"
     time_limit::F
     "norm of the termination check, see [`TerminationNorm`](@ref)"
@@ -24,6 +51,6 @@ $(TYPEDFIELDS)
 end
 
 function Base.show(io::IO, params::GenericParameters)
-    (; show_progress, check_every, record_error_history, time_limit, termination_norm, bound_multiplier) = params
-    return print(io, "GenericParameters: show_progress=$show_progress, check_every=$check_every, record_error_history=$record_error_history, time_limit=$time_limit, termination_norm=$termination_norm, bound_multiplier=$bound_multiplier")
+    (; show_progress, check_every, record_error_history, batch_compaction, time_limit, termination_norm, bound_multiplier) = params
+    return print(io, "GenericParameters: show_progress=$show_progress, check_every=$check_every, record_error_history=$record_error_history, batch_compaction=$batch_compaction, time_limit=$time_limit, termination_norm=$termination_norm, bound_multiplier=$bound_multiplier")
 end

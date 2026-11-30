@@ -58,6 +58,7 @@ include("public.jl")
     include("algorithms/pdlp.jl")
     include("algorithms/hpdlp.jl")
     include("algorithms/hprlp.jl")
+    include("components/compaction.jl")
 end
 
 include("MOI_wrapper.jl")
@@ -74,6 +75,7 @@ export preprocess, initialize, solve, solve!
 export PDHG, PDLP, HPDLP, HPRLP
 export TerminationNorm, L2Norm, LInfNorm
 export BoundMultiplier, FiniteBounds, ActiveBounds
+export BatchCompaction, NoCompaction, CompactBatch
 @public Algorithm, AbstractAlgorithmKind, specific_parameters, NoParameters
 @public KKTErrors, relative, matrix_products
 @public termination_status
