@@ -50,38 +50,6 @@ unwrap(x::AbstractArray) = Array(x)
 # only reads the fields, so it needs no kernel and no CUDA.jl
 trace_fields(A) = sum(A.nzval) + sum(A.colval)
 
-"""
-    same_traced_cache_key(x, others...)
-
-Whether every one of `others` gets the same path as `x` from Reactant's `TracedToTypes` tracing
-mode once traced, as when they are passed to `Reactant.Ops.call` inside a compiled function:
-Reactant keys its cache of called functions by that path, so it must hold the structure of an
-argument but not its traced numbers. The paths hold MLIR types, which live only as long as the
-compilation, so they are compared during tracing.
-"""
-function same_traced_cache_key(x, others...)
-    result = Bool[]
-    function compare_keys(args...)
-        keys = map(args) do arg
-            path = []
-            Reactant.make_tracer(Reactant.OrderedIdDict(), arg, path, Reactant.TracedToTypes)
-            path
-        end
-        append!(result, [k == first(keys) for k in Base.tail(keys)])
-        return nothing
-    end
-    @compile compare_keys(map(a -> to_rarray(a; track_numbers = true), (x, others...))...)
-    return result
-end
-
-@testset "Cache key of the step size parameters" begin
-    step_size(; kw...) = PDLP(Float64, Int32, Matrix; kw...).step_size
-    # every field is a traced number, which does not change the key
-    @test same_traced_cache_key(
-        step_size(), step_size(; invnorm_scaling = 0.8), step_size(; spectral_norm_maxiter = 10)
-    ) == [true, true]
-end
-
 @testset "Custom sparse wrappers can be traced" begin
     A_cpu = convert(SparseMatrixCSC{Float64, Int32}, sprand(StableRNG(0), 12, 8, 0.4))
     @testset "$M" for M in (GPUSparseMatrixCSR, GPUSparseMatrixELL, GPUSparseMatrixCOO)
@@ -386,12 +354,32 @@ end
 # backend can service; the extension falls back to the frozen trace-time clock when it cannot.
 const REACTANT_EXT = Base.get_extension(CoolPDLP, :CoolPDLPReactantExt)
 
-@testset "Step size parameters are traced" begin
-    algo = PDLP(; backend = nothing)
-    algo_r = to_rarray(algo; track_numbers = true)
-    @test !(algo_r.step_size.invnorm_scaling isa Float64)
-    @test unwrap(algo_r.step_size.invnorm_scaling) == algo.step_size.invnorm_scaling
-    @test unwrap(algo_r.step_size.spectral_norm_maxiter) == algo.step_size.spectral_norm_maxiter
+# The step size parameters are traced numbers, so a program compiled for one set of them runs
+# with another one, and follows it rather than the values it was compiled with.
+@testset "Step size parameters change without recompiling" begin
+    algo(; kw...) = PDLP(
+        Float64, Int32, GPUSparseMatrixCSR;
+        backend = CPU(), termination_reltol = 1.0e-4, max_kkt_passes = 2000, time_limit = Inf,
+        check_every = 50, record_error_history = false, show_progress = false, kw...
+    )
+    algo1, algo2 = algo(), algo(; invnorm_scaling = 0.7, primal_weight_damping = 0.2)
+    function compiled_inputs(algo)
+        milp, sol = preprocess(milp0, sol0, algo)
+        state = initialize(milp, sol, algo; starting_time = time())
+        return map(x -> to_rarray(x; track_numbers = true), (state, milp, algo))
+    end
+    compiled_solve! = Reactant.with_config(;
+        dot_general_precision = Reactant.PrecisionConfig.HIGHEST
+    ) do
+        @compile solve!(compiled_inputs(algo1)...)
+    end
+    state1, _ = solve_plain_and_compiled(algo1)
+    state2, _ = solve_plain_and_compiled(algo2)
+    # otherwise the comparison below could not tell the two sets of parameters apart
+    @test unwrap(state2.sol.x) != unwrap(state1.sol.x)
+    inputs2 = compiled_inputs(algo2)
+    compiled_solve!(inputs2...)
+    test_agreement(state2, first(inputs2); rtol = 1.0e-8)
 end
 
 @testset "Static inner loop" begin
