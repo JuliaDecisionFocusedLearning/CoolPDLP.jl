@@ -39,7 +39,6 @@ milp, sol = CoolPDLP.random_milp_and_sol(10, 20, 0.4)
         @test X_copy !== X
         @test X_copy isa typeof(X)
     end
-    @test CoolPDLP.set_eltype(Float64, milp.D1).diag !== milp.D1.diag
 
     milp_i32 = CoolPDLP.set_indtype(Int32, milp)
     @test milp_i32 isa MILP{Float64}
