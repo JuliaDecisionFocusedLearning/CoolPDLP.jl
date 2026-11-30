@@ -61,11 +61,11 @@ function sametype_transpose(A::GPUSparseMatrixCOO)
 end
 
 @kernel function spmv_coo!(
-        c::AbstractVector{T},
+        c::StridedVector{T},
         A_rowval::DenseVector{Ti},
         A_colval::DenseVector{Ti},
         A_nzval::DenseVector{T},
-        b::AbstractVector{T},
+        b::StridedVector{T},
         α::Number,
     ) where {T, Ti}
     k = @index(Global, Linear)
@@ -74,9 +74,9 @@ end
 end
 
 function sparse_mul!(
-        c::AbstractVector{T},
+        c::StridedVector{T},
         A::GPUSparseMatrixCOO{T, Ti},
-        b::AbstractVector{T},
+        b::StridedVector{T},
         α::Number,
         β::Number
     ) where {T <: Number, Ti}

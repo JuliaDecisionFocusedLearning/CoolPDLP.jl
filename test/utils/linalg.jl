@@ -163,14 +163,13 @@ end
     ref = opnorm(Matrix(S), 2)
     A16 = convert(SparseMatrixCSC{Float16, Int}, S)
     A = convert(SparseMatrixCSC{BigFloat, Int}, S)
-    # precisions outside LAPACK need GenericLinearAlgebra: loaded last, since it extends LinearAlgebra
-    @test_throws "load GenericLinearAlgebra" CoolPDLP.spectral_norm(A16, sparse(transpose(A16)); reltol = 1.0e-2, maxiter = 1000)
-    @test_throws "load GenericLinearAlgebra" CoolPDLP.spectral_norm(A, sparse(transpose(A)); reltol = 1.0e-2, maxiter = 1000)
-    @eval using GenericLinearAlgebra: GenericLinearAlgebra
-    s = Base.invokelatest(CoolPDLP.spectral_norm, A16, sparse(transpose(A16)); reltol = 1.0e-2, maxiter = 1000)
+    # the bidiagonal SVD runs in `Float32` for `Float16` and in `Float64` for `BigFloat`
+    s = CoolPDLP.spectral_norm(A16, sparse(transpose(A16)); reltol = 1.0e-2, maxiter = 1000)
     @test s isa Float16
     @test s ≈ ref rtol = 1.0e-2
-    s = Base.invokelatest(CoolPDLP.spectral_norm, A, sparse(transpose(A)); reltol = BigFloat(1.0e-40), maxiter = 1000)
+    s = CoolPDLP.spectral_norm(A, sparse(transpose(A)); reltol = BigFloat(1.0e-12), maxiter = 1000)
     @test s isa BigFloat
-    @test s ≈ maximum(GenericLinearAlgebra.svdvals!(Matrix(A))) rtol = 1.0e-35
+    @test s ≈ ref rtol = 1.0e-12
+    # which cannot resolve a tolerance below its own precision
+    @test_throws ArgumentError CoolPDLP.spectral_norm(A, sparse(transpose(A)); reltol = BigFloat(1.0e-40), maxiter = 1000)
 end

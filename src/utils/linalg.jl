@@ -186,11 +186,11 @@ function spectral_norm(
     m, n = size(K)
     maxiter >= 1 || throw(ArgumentError("`maxiter` must be positive, got $maxiter"))
     (m == 0 || n == 0) && return zero(T)
-    # LAPACK in `Float32` and `Float64`, GenericLinearAlgebra for other precisions
-    if !hasmethod(LinearAlgebra.svd!, Tuple{Bidiagonal{T, Vector{T}}})
-        msg = "`spectral_norm` needs the SVD of a `Bidiagonal{$T}`: load GenericLinearAlgebra to provide it"
-        throw(ArgumentError(msg))
-    end
+    # the bidiagonal SVD is tiny, so it runs in a precision LAPACK supports, which must resolve `reltol`
+    S = svd_type(T)
+    S === T || reltol >= eps(S) || throw(
+        ArgumentError("`reltol = $reltol` is below the precision `eps($S)` in which `spectral_norm` computes the SVD of its $T bidiagonal")
+    )
     b = copyto!(allocate(get_backend(K), T, m), randn(StableRNG(0), T, m))
     b′ = similar(b, min(32, maxiter))
     σ, residual = zero(T), typemax(T)
@@ -199,17 +199,28 @@ function spectral_norm(
         k = min(32, maxiter - start + 1)
         _, U, _, L = golub_kahan(KrylovOperator(K, Kᵀ), b, k; allow_breakdown = true)
         nz = nonzeros(L)  # stored column by column: `αᵢ = L[i, i]` and `βᵢ₊₁ = L[i + 1, i]`
-        F = LinearAlgebra.svd!(Bidiagonal(nz[1:2:(2k - 1)], nz[2:2:(2k - 2)], :L))
+        F = LinearAlgebra.svd!(Bidiagonal(S.(nz[1:2:(2k - 1)]), S.(nz[2:2:(2k - 2)]), :L))
         i = argmax(F.S)
         σ, residual = T(F.S[i]), nz[2k] * T(abs(F.V[k, i]))
         residual <= reltol * σ && return σ
-        copyto!(b′, 1, F.U, (i - 1) * k + 1, k)  # column `i` of the `k × k` matrix `F.U`
+        copyto!(b′, 1, T.(view(F.U, :, i)), 1, k)  # column `i` of the `k × k` matrix `F.U`
         mul!(b, view(U, :, 1:k), view(b′, 1:k))
     end
     estimate = σ + residual
     @warn "Spectral norm estimate did not converge within $maxiter iterations (residual $residual > $(reltol * σ)), using the inflated estimate $estimate"
     return estimate
 end
+
+"""
+    svd_type(T)
+
+Precision of the bidiagonal SVD of [`spectral_norm`](@ref) for matrices of element type `T`: `T`
+itself when LAPACK supports it, `Float32` for `Float16`, which holds it exactly, and `Float64`
+otherwise, which is ample for a step size.
+"""
+svd_type(::Type{T}) where {T <: LinearAlgebra.BlasReal} = T
+svd_type(::Type{Float16}) = Float32
+svd_type(::Type) = Float64
 
 column_norm(A::AbstractMatrix, j::Integer, p) = norm(view(A, :, j), p)
 column_norm(A::SparseMatrixCSC, j::Integer, p) = norm(view(nonzeros(A), nzrange(A, j)), p)
