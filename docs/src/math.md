@@ -182,3 +182,19 @@ The factors of the stages multiply: if stage $k$ produces $D_1^{(k)}, D_2^{(k)}$
 ```math
 D_1 = \cdots D_1^{(2)} D_1^{(1)} \qquad D_2 = D_2^{(1)} D_2^{(2)} \cdots
 ```
+
+## Termination
+
+With $\epsilon_a$ = `termination_abstol` and $\epsilon_r$ = `termination_reltol`, an instance is optimal once
+
+```math
+\|Ax - \mathrm{proj}_{[\ell_c,u_c]}(Ax)\| \leq \epsilon_a + \epsilon_r \|b\|, \qquad
+\|c - A^\top y - z\| \leq \epsilon_a + \epsilon_r \|c\|, \qquad
+|p - d| \leq \epsilon_a + \epsilon_r (|p| + |d|),
+```
+
+where $b$ keeps the largest finite absolute bound of each constraint, $p$ and $d$ are the primal and dual objectives, and the norm is `termination_norm` (`L2Norm()` or `LInfNorm()`, `"L2"` or `"Linf"` through MOI).
+The default $\epsilon_a = \epsilon_r$ gives back the purely relative criterion $\text{error} / (1 + \text{norm}) \leq \epsilon_r$.
+Every quantity is that of the original problem, whatever the preconditioning.
+Restarts always compare errors in the $\ell_2$ norm.
+
