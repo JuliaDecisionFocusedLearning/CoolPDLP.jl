@@ -57,8 +57,10 @@ log_sq(A) = sum(abs2 ∘ log ∘ abs, nonzeros(A))
     end
     @testset "Defaults" begin
         @test PDLP().preconditioning.curtis_reid_iter == 20
-        @test CoolPDLP.Algorithm{:PDLP}().preconditioning.curtis_reid_iter == 20
+        @test CoolPDLP.Algorithm{PDLP}().preconditioning.curtis_reid_iter == 20
         @test PDHG().preconditioning.curtis_reid_iter == 20
+        @test PDLP().preconditioning.bound_objective_rescaling isa CoolPDLP.BoundObjectiveRescaling
+        @test PDHG().preconditioning.bound_objective_rescaling isa CoolPDLP.BoundObjectiveRescaling
     end
 end
 
@@ -79,7 +81,7 @@ function unscale(sol, milp)
     sol_p = CoolPDLP.unrescale_bounds_objective(sol, milp, CoolPDLP.BoundObjectiveRescaling())
     return CoolPDLP.unprecondition(sol_p, CoolPDLP.Preconditioner(milp))
 end
-kkt(sol, milp) = CoolPDLP.kkt_errors!(CoolPDLP.KKTErrors(sol), CoolPDLP.Scratch(sol), sol, milp)
+kkt(sol, milp) = CoolPDLP.kkt_errors!(CoolPDLP.KKTErrors(sol), CoolPDLP.Scratch(sol), sol, milp, CoolPDLP.L2Norm())
 
 @testset "Bound and objective rescaling round trip" begin
     milp, sol = CoolPDLP.random_milp_and_sol(40, 60, 0.3)
