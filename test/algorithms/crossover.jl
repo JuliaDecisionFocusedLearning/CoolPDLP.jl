@@ -125,7 +125,7 @@ end
     sol, stats = solve(milp, algo)
     milp_s, sol_s = preprocess(milp, PrimalDualSolution(Array(sol.x), Array(sol.y)), algo)
     err = CoolPDLP.KKTErrors(sol_s)
-    CoolPDLP.kkt_errors!(err, CoolPDLP.Scratch(sol_s), sol_s, milp_s)
+    CoolPDLP.kkt_errors!(err, CoolPDLP.Scratch(sol_s), sol_s, milp_s, CoolPDLP.L2Norm())
     @test err ≈ stats.err
     @test stats.time_elapsed > 0
 end

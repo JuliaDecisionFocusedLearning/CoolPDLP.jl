@@ -1,19 +1,29 @@
 """
-    Algorithm
+    AbstractAlgorithmKind
+
+Supertype of the tags `A` in [`Algorithm{A}`](@ref), one per algorithm.
+
+A new algorithm is an abstract subtype `A` of `AbstractAlgorithmKind`, which may add a method to [`specific_parameters`](@ref). Solving with it requires methods of `initialize` and `solve!` for `Algorithm{A}`, returning and updating a subtype of `AbstractState` with methods of `instance` and `nbinstances`.
+"""
+abstract type AbstractAlgorithmKind end
+
+"""
+    Algorithm{A <: AbstractAlgorithmKind}
 
 # Fields
 
 $(TYPEDFIELDS)
 """
 struct Algorithm{
-        A,
+        A <: AbstractAlgorithmKind,
         C <: ConversionParameters,
         P <: PreconditioningParameters,
         S <: StepSizeParameters,
         R <: RestartParameters,
         G <: GenericParameters,
         T <: TerminationParameters,
-        X <: SpiralCrossover,
+        K <: SpiralCrossover,
+        X,
     }
     conversion::C
     preconditioning::P
@@ -21,7 +31,9 @@ struct Algorithm{
     restart::R
     generic::G
     termination::T
-    crossover::X
+    crossover::K
+    "parameters that only algorithm `A` reads, built by [`specific_parameters`](@ref)"
+    specific::X
 
     function Algorithm{A}(
             conversion::C,
@@ -30,9 +42,10 @@ struct Algorithm{
             restart::R,
             generic::G,
             termination::T,
-            crossover::X,
-        ) where {A, C, P, S, R, G, T, X}
-        return new{A, C, P, S, R, G, T, X}(
+            crossover::K,
+            specific::X,
+        ) where {A <: AbstractAlgorithmKind, C, P, S, R, G, T, K, X}
+        return new{A, C, P, S, R, G, T, K, X}(
             conversion,
             preconditioning,
             step_size,
@@ -40,12 +53,29 @@ struct Algorithm{
             generic,
             termination,
             crossover,
+            specific,
         )
     end
 end
 
 """
-    Algorithm{:ALGNAME}(
+    NoParameters
+
+Placeholder for the specific parameters of an algorithm that has none.
+"""
+struct NoParameters end
+
+"""
+    specific_parameters(::Type{A}, ::Type{T}; kwargs...)
+
+Build the parameters that only algorithm `A` reads, in float type `T`, from the keyword arguments of [`Algorithm`](@ref) that the common parameters do not take.
+
+Algorithms without such parameters fall back on [`NoParameters`](@ref) and reject any extra keyword argument.
+"""
+specific_parameters(::Type{<:AbstractAlgorithmKind}, ::Type) = NoParameters()
+
+"""
+    Algorithm{A}(
         # conversion
         _T::Type{T} = Float64,
         ::Type{Ti} = Int,
@@ -71,13 +101,23 @@ end
         record_error_history = true,
         # termination
         termination_reltol = 1.0e-4,
+        termination_abstol = termination_reltol,
+        termination_norm = L2Norm(),
         max_kkt_passes = 10^5,
         time_limit = Inf,
         # run after an OPTIMAL solve; a non-OPTIMAL status is a no-op
         crossover::SpiralCrossover{T} = SpiralCrossover{T}(),
+        # specific to algorithm `A`, see `specific_parameters`
+        kwargs...
     )
 
 Constructor for algorithm configs.
+
+The algorithm stops when, for every instance, the KKT errors meet
+`error ≤ termination_abstol + termination_reltol * norm` (see
+[`termination_margin!!`](@ref)), with the residuals measured in the norm `termination_norm`
+(a [`TerminationNorm`](@ref)). The default `termination_abstol = termination_reltol`
+is the purely relative criterion `error / (1 + norm) ≤ termination_reltol`.
 """
 function Algorithm{A}(
         # conversion
@@ -105,10 +145,13 @@ function Algorithm{A}(
         record_error_history = true,
         # termination
         termination_reltol = 1.0e-4,
+        termination_abstol = termination_reltol,
+        termination_norm = L2Norm(),
         max_kkt_passes = 10^5,
         time_limit = Inf,
         crossover::SpiralCrossover{T} = SpiralCrossover{T}(),
-    ) where {A, T, Ti, M, B}
+        kwargs...
+    ) where {A <: AbstractAlgorithmKind, T, Ti, M, B}
 
     conversion = ConversionParameters(
         T, Ti, M; backend,
@@ -134,12 +177,16 @@ function Algorithm{A}(
         show_progress,
         check_every,
         record_error_history,
-        time_limit
+        time_limit,
+        termination_norm,
     )
     termination = TerminationParameters(;
         termination_reltol = _T(termination_reltol),
+        termination_abstol = _T(termination_abstol),
         max_kkt_passes,
     )
+
+    specific = specific_parameters(A, _T; kwargs...)
 
     return Algorithm{A}(
         conversion,
@@ -149,21 +196,23 @@ function Algorithm{A}(
         generic,
         termination,
         crossover,
+        specific,
     )
 end
 
 function Base.show(io::IO, algo::Algorithm{A}) where {A}
-    (; conversion, preconditioning, step_size, restart, generic, termination, crossover) = algo
+    (; conversion, preconditioning, step_size, restart, generic, termination, crossover, specific) = algo
     return print(
         io, """
-        $A algorithm:
+        $(nameof(A)) algorithm:
         - $conversion
         - $preconditioning
         - $step_size
         - $restart
         - $generic
         - $termination
-        - $crossover"""
+        - $crossover
+        - $specific"""
     )
 end
 
@@ -241,7 +290,7 @@ function solve(
     starting_time = current_time()
     milp, sol = preprocess(milp_init_cpu, sol_init_cpu, algo)
     state = initialize(milp, sol, algo; starting_time)
-    trivial_solve = nbcons(milp) == 0 && try_solve_noconstraints!(state, milp)
+    trivial_solve = nbcons(milp) == 0 && try_solve_noconstraints!(state, milp, algo)
     if !trivial_solve
         solve!(state, milp, algo)
     end
@@ -261,13 +310,13 @@ function solve(
             # The point may have moved. The clock and the residuals follow it.
             # The status stays the one that admitted the crossover.
             state.stats.time_elapsed = current_time() - state.stats.starting_time
-            kkt_errors!(state.stats.err, state.scratch, state.sol, milp)
+            kkt_errors!(state.stats.err, state.scratch, state.sol, milp, algo.generic.termination_norm)
         end
     end
     return get_solution(state, milp), state.stats
 end
 
-function try_solve_noconstraints!(state::AbstractState, milp::MILP)
+function try_solve_noconstraints!(state::AbstractState, milp::MILP, algo::Algorithm)
     (; c, lv, uv) = milp
     (; sol) = state
     # with no constraint rows, the box-constrained optimum can be read off `c` and the
@@ -280,7 +329,7 @@ function try_solve_noconstraints!(state::AbstractState, milp::MILP)
     bounded_above = !any(@. (c < 0) & isinf(uv))
     if box_feasible && bounded_below && bounded_above
         @. sol.x = ifelse(c > 0, lv, ifelse(c < 0, uv, clamp(zero(eltype(lv)), lv, uv)))
-        kkt_errors!(state.stats.err, state.scratch, sol, milp)
+        kkt_errors!(state.stats.err, state.scratch, sol, milp, algo.generic.termination_norm)
         state.stats.time_elapsed = current_time() - state.stats.starting_time
         state.stats.termination_status_code = status_code(MOI.OPTIMAL)
         return true
@@ -311,7 +360,7 @@ function termination_check!(
     )
     (; sol, scratch, stats) = state
     update_time_elapsed!(stats, algo.generic.time_limit)
-    kkt_errors!(stats.err, scratch, sol, milp)
+    kkt_errors!(stats.err, scratch, sol, milp, algo.generic.termination_norm)
     record_error_history!(stats, algo.generic.record_error_history)
     return set_termination_status!!(stats, scratch.b1, algo.termination, algo.generic.time_limit)
 end
