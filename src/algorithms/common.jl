@@ -51,7 +51,7 @@ end
         chambolle_pock_alpha = 1.0,
         ruiz_iter = 10,
         curtis_reid_iter = 20,
-        bound_objective_rescaling = NoRescaling(),
+        bound_objective_rescaling = BoundObjectiveRescaling(),
         # step sizes
         invnorm_scaling = 0.9,
         primal_weight_damping = 0.5,
@@ -88,7 +88,7 @@ function Algorithm{A}(
         chambolle_pock_alpha = 1.0,
         ruiz_iter = 10,
         curtis_reid_iter = 20,
-        bound_objective_rescaling = NoRescaling(),
+        bound_objective_rescaling = BoundObjectiveRescaling(),
         # step sizes
         invnorm_scaling = 0.9,
         primal_weight_damping = 0.5,

@@ -147,7 +147,7 @@ end
         sol_ref, _ = solve(milp, PDLP(; termination_reltol = 1.0e-6))
         @testset "$name $kw" for kw in [
                 (; curtis_reid_iter = 0),
-                (; bound_objective_rescaling = CoolPDLP.BoundObjectiveRescaling()),
+                (; bound_objective_rescaling = CoolPDLP.NoRescaling()),
             ]
             sol, stats = solve(milp, PDLP(; termination_reltol = 1.0e-6, kw...))
             @test termination_status(stats) == MOI.OPTIMAL
