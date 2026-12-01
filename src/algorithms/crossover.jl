@@ -86,10 +86,10 @@ Liu–Lu spiral crossover on `sol`, in place.
 3. Basis and cleanup: snap the nonbasics, project the residual out on the basics with a
    ratio test, complete the basis (dual-active columns, then inequality slacks) and solve `A_B x_B = −A_N x_N`,
    `A_Bᵀ y = c_B`. If `x_B` leaves the bounds, keep the projected push point.
-4. Accept: write the candidate when it is finite and its primal violation is at most
-   `max(reltol, violation of the incoming point)`. A point that is not a vertex must also
+4. Accept: write the candidate when it is finite. A point that is not a vertex must also
    move the objective by at most the duality gap of `sol` (at least `reltol` relative).
-   Otherwise, or on an exception, keep `sol`.
+   Otherwise, or on an exception, keep `sol`. `solve` then checks the KKT error
+   ([`run_crossover!`](@ref)).
 
 Return the outcome: `:vertex` (basic solution written), `:push_point` (a point that is not a
 vertex written), `:rejected` (`sol` kept) or `:skipped` (no constraint row, or no time left in
@@ -119,7 +119,6 @@ function crossover!(
     n, m = nbvar(milp), nbcons(milp)
     m == 0 && return :skipped
     try
-        allow = max(Float64(reltol), Float64(_scaled_violation(milp, sol.x)))
         # a push point may move the objective by the duality gap of the incoming point
         obj0 = Float64(dot(_host_vec(eltype(sol.x), milp.c), _host_vec(eltype(sol.x), sol.x)))
         drift = max(Float64(_duality_gap(milp, sol.x, sol.y)), Float64(reltol) * (1 + abs(obj0)))
@@ -129,12 +128,11 @@ function crossover!(
         st = _new_spiral_state(milp, sol, zero_tol; deadline)
         # 2. pushes
         _spiral_pushes!(st, cx, rng, m)
-        push_point = _snapshot(st)
         # 3. basis and cleanup; skipped once the budget is spent, since a dense
         #    factorization cannot be interrupted
-        vertex = !_time_up(st) && _finalize_basis!(st, push_point, n)
+        vertex = !_time_up(st) && _finalize_basis!(st, n)
         # 4. acceptance
-        outcome = _accept_candidate!(st, push_point, milp, n, allow, vertex; obj0, drift)
+        outcome = _accept_candidate(st, n, vertex; obj0, drift)
         outcome == :rejected && return outcome
         copyto!(sol.x, adapt(get_backend(sol.x), st.x[1:n]))
         copyto!(sol.y, adapt(get_backend(sol.y), st.y))

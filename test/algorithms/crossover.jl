@@ -120,25 +120,14 @@ end
     # (0.3, 0.3) is feasible, not a vertex, with objective -0.6
     milp = toy_lp()
     st = CoolPDLP._lift_boxed(milp, [0.3, 0.3], [0.0])
-    snap = CoolPDLP._snapshot(st)
-    accept(drift) = CoolPDLP._accept_candidate!(st, snap, milp, 2, 1.0, false; obj0 = -1.0, drift)
+    accept(drift) = CoolPDLP._accept_candidate(st, 2, false; obj0 = -1.0, drift)
     @test (@test_logs (:warn, r"objective") accept(0.1)) == :rejected
     @test accept(1.0) == :push_point
+    @test CoolPDLP._accept_candidate(st, 2, true; obj0 = -1.0, drift = 0.1) == :vertex
+    st.x[1] = NaN
+    @test (@test_logs (:warn, r"non-finite") accept(1.0)) == :rejected
     # the duality gap of the optimal vertex is zero
     @test CoolPDLP._duality_gap(milp, [0.0, 1.0], [-1.0]) ≈ 0 atol = 1.0e-12
-end
-
-@testset "a too violated candidate falls back to the push point, else is refused" begin
-    milp = toy_lp()
-    st = CoolPDLP._lift_boxed(milp, [0.3, 0.3], [0.0])
-    snap = CoolPDLP._snapshot(st)
-    st.x[1:2] .= [2.0, 2.0]  # x₁ + x₂ = 4 > 1
-    acc() = CoolPDLP._accept_candidate!(st, snap, milp, 2, 1.0e-6, true; obj0 = -0.6, drift = 1.0)
-    @test acc() == :push_point
-    @test st.x[1:2] == [0.3, 0.3]
-    st.x[1:2] .= [2.0, 2.0]
-    snap.x[1:2] .= [2.0, 2.0]
-    @test (@test_logs (:warn, r"violation") acc()) == :rejected
 end
 
 @testset "no factorization is started that would end past the deadline" begin

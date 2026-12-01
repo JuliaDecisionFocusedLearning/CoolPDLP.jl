@@ -130,19 +130,6 @@ function _snap_structural!(st::_SpiralState, n::Int)
     return st
 end
 
-"""Copy of the iterate and basis after the pushes. A failed cleanup must not erase them."""
-function _snapshot(st::_SpiralState)
-    return (; x = copy(st.x), y = copy(st.y), basis = copy(st.basis), n_basis = st.n_basis)
-end
-
-function _restore!(st::_SpiralState, snap)
-    copyto!(st.x, snap.x)
-    copyto!(st.y, snap.y)
-    copyto!(st.basis, snap.basis)
-    st.n_basis = snap.n_basis
-    return st
-end
-
 """
 Absorb the primal residual `−A_N x_N − A_B x_B` on the basic columns, nonbasics fixed.
 
@@ -188,7 +175,7 @@ The nonbasics are snapped to their bounds and the residual is projected out firs
 ([`_project_residual!`](@ref)), so the square solve has less to absorb. It is refused when
 `x_B` is outside the bounds, and the point stays the projected push point.
 """
-function _finalize_basis!(st::_SpiralState, snap, n::Int)
+function _finalize_basis!(st::_SpiralState, n::Int)
     _improve_primal!(st)
     _project_residual!(st)
     vertex = _linear_independence!(st)
@@ -205,29 +192,13 @@ end
 """
 Outcome for the structural part of `st`: `:vertex`, `:push_point` or `:rejected`.
 
-The candidate is the current point (a vertex when `vertex`), or the push point `snap` when
-the current one is too violated. It must be finite, with an absolute primal violation at most
-`allow`; otherwise the outcome is `:rejected` and the incoming point stays. A point that is not
-a vertex must also keep its objective within `drift` of `obj0`, the incoming objective: with an
-unabsorbed residual, the pushes can trade feasibility for a lower objective.
+The point must be finite. A point that is not a vertex must also keep its objective within
+`drift` of `obj0`, the incoming objective: with an unabsorbed residual, the pushes can trade
+feasibility for a lower objective. The KKT check of [`run_crossover!`](@ref) does the rest.
 """
-function _accept_candidate!(
-        st::_SpiralState, snap, milp::MILP, n::Int, allow::Float64, vertex::Bool;
-        obj0::Float64, drift::Float64,
-    )
+function _accept_candidate(st::_SpiralState, n::Int, vertex::Bool; obj0::Float64, drift::Float64)
     if any(!isfinite, view(st.x, 1:n)) || any(!isfinite, st.y)
         @warn "SpiralCrossover produced non-finite values; keeping PDLP point"
-        return :rejected
-    end
-    viol = Float64(_scaled_violation(milp, view(st.x, 1:n)))
-    if !isfinite(viol) || viol > allow
-        vertex = false
-        _restore!(st, snap)
-        _snap_structural!(st, n)
-        viol = Float64(_scaled_violation(milp, view(st.x, 1:n)))
-    end
-    if !isfinite(viol) || viol > allow
-        @warn "SpiralCrossover primal violation above the incoming point; keeping PDLP point"
         return :rejected
     end
     vertex && return :vertex

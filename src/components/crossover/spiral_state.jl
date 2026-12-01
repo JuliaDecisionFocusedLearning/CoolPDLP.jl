@@ -70,21 +70,6 @@ _host_csc(::Type{T}, A::AbstractMatrix) where {T} = (
 )
 _host_bounds(::Type{T}, v::AbstractVector) where {T} = _finite_inf.(T, v isa Vector ? v : adapt(CPU(), v))
 
-"""Largest bound or row violation of structural `x` on `milp`, on the host."""
-function _scaled_violation(milp::MILP, x::AbstractVector{T}) where {T <: AbstractFloat}
-    A = _host_csc(T, milp.A)
-    xv = _host_vec(T, x)
-    lv = _host_bounds(T, milp.lv)
-    uv = _host_bounds(T, milp.uv)
-    lc = _host_bounds(T, milp.lc)
-    uc = _host_bounds(T, milp.uc)
-    Ax = A * xv
-    none = typemin(T)
-    bounds_err = max(maximum(xv .- uv; init = none), maximum(lv .- xv; init = none))
-    cons_err = max(maximum(Ax .- uc; init = none), maximum(lc .- Ax; init = none))
-    return max(bounds_err, cons_err)
-end
-
 """
 Absolute duality gap `|cᵀx − dual objective|` of `(x, y)` on `milp`, on the host.
 
