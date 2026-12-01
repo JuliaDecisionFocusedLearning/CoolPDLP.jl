@@ -23,12 +23,25 @@ mutable struct _SpiralState{T <: AbstractFloat}
     c_work::Vector{T}
     zero_tol::T                 # = Algorithm `zero_tol`
     deadline::Float64           # absolute `current_time()`; `Inf` = no limit
+    last_qr::Float64            # duration of the last factorization, in seconds
 end
 
 _recount_basics!(st::_SpiralState) = (st.n_basis = count(==(_BASIC), st.basis); st)
 
-"""True when `time_limit` elapsed (soft stop between pushes / stages)."""
-_time_up(st::_SpiralState) = current_time() >= st.deadline
+"""
+True when the next factorization would end past the deadline.
+
+A factorization cannot be interrupted, so the next one is assumed to take as long as the last.
+"""
+_time_up(st::_SpiralState) = current_time() + st.last_qr >= st.deadline
+
+"""`ols!(x, A, b)`, recording its duration for [`_time_up`](@ref)."""
+function _timed_ols!(st::_SpiralState, x, A, b)
+    t0 = current_time()
+    ols!(x, A, b)
+    st.last_qr = current_time() - t0
+    return x
+end
 
 """Map reduced cost / bounds → nonbasic side (`_BASIC` if free)."""
 function _bound_side(zj, l, u)
@@ -72,6 +85,22 @@ function _scaled_violation(milp::MILP, x::AbstractVector{T}) where {T <: Abstrac
     return max(bounds_err, cons_err)
 end
 
+"""
+Absolute duality gap `|cᵀx − dual objective|` of `(x, y)` on `milp`, on the host.
+
+Same dual objective as [`kkt_errors!`](@ref), without the objective constant (it cancels).
+"""
+function _duality_gap(milp::MILP, x::AbstractVector{T}, y::AbstractVector) where {T <: AbstractFloat}
+    A = _host_csc(T, milp.A)
+    c, xv, yv = _host_vec(T, milp.c), _host_vec(T, x), _host_vec(T, y)
+    lv, uv = _host_bounds(T, milp.lv), _host_bounds(T, milp.uv)
+    lc, uc = _host_bounds(T, milp.lc), _host_bounds(T, milp.uc)
+    z = proj_multiplier.(c .- transpose(A) * yv, lv, uv)
+    pc = sum(safeprod_left.(lc, positive_part.(yv)) .- safeprod_left.(uc, negative_part.(yv)); init = zero(T))
+    pv = sum(safeprod_left.(lv, positive_part.(z)) .- safeprod_left.(uv, negative_part.(z)); init = zero(T))
+    return abs(dot(c, xv) - (pc + pv))
+end
+
 """Equality form `A_aug [x; s] = 0`, slack bounds `[lc, uc]`, in `eltype(x)`."""
 function _lift_boxed(milp::MILP, x::AbstractVector{T}, y::AbstractVector) where {T <: AbstractFloat}
     A0 = _host_csc(T, milp.A)
@@ -92,7 +121,7 @@ function _lift_boxed(milp::MILP, x::AbstractVector{T}, y::AbstractVector) where 
         A_aug, c, lv, uv, x_aug, yv, zeros(T, N),
         fill(_BASIC, N), fill(false, N),
         N, 0, N, 0, zeros(T, m), zeros(T, N), zero(T),
-        Inf,
+        Inf, 0.0,
     )
 end
 
@@ -148,6 +177,16 @@ function _improve_primal!(st::_SpiralState)
     return st
 end
 
+"""
+Perturbed cost of the primal rays: `c̃ = c / (‖c‖∞ + 1) + δ_c`, `δ_c ~ U[0, delta]` per column.
+
+Liu–Lu, "Perturbation" paragraph of Section 3, and the authors' `perturb_cost!`. `c` is
+normalized, so the perturbation is already relative to its magnitude: it is the same ray
+direction as `c + (‖c‖∞ + 1) δ_c`. The perturbation is deliberately of the order of the
+normalized cost, since it is there to draw varied directions in `ker(A_B)`, and the ratio test
+sets the step. The sign is flipped on columns bounded above only, so the ray moves them toward
+their bound.
+"""
 function _perturb_cost!(st::_SpiralState{T}, cx::SpiralCrossover, rng) where {T}
     δ, nrm = T(cx.delta), norm(st.c, Inf) + one(T)
     for j in eachindex(st.c_work)
@@ -163,5 +202,16 @@ function _perturb_rhs!(st::_SpiralState{T}, cx::SpiralCrossover, rng) where {T}
     for i in eachindex(st.b_work)
         st.b_work[i] = T(rand(rng)) * δ
     end
+    return st
+end
+
+"""Fresh lift of `sol`. Every ray stops at the same absolute `deadline`."""
+function _new_spiral_state(milp, sol, zero_tol; deadline)
+    st = _lift_boxed(milp, sol.x, sol.y)
+    # `zero_tol` is tuned for Float64: below ~eps(T), the rays follow rounding noise
+    T = eltype(st.x)
+    st.zero_tol = max(T(zero_tol), 1000 * eps(T))
+    st.deadline = deadline
+    _project_bounds!(st)
     return st
 end

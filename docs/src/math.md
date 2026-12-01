@@ -188,41 +188,50 @@ Restarts always compare errors in the $\ell_2$ norm.
 
 ## Crossover
 
-A crossover runs on the scaled point above, and only after PDLP has stopped optimal. Any other status leaves that point unchanged. It follows Liu–Lu, Algorithm 2.
+A crossover turns the approximate PDLP solution into a basic one, i.e. a vertex of the feasible polyhedron. `SpiralCrossover` follows Algorithm 2 of:
 
-Introduce a slack $s$ in the constraint bounds, and write $A$ for the scaled matrix:
+> Liu, Tianhao, and Haihao Lu. "A New Crossover Algorithm for LP Inspired by the Spiral Dynamic of PDHG." *arXiv preprint*, 2024. [arXiv:2409.14715](https://arxiv.org/abs/2409.14715)
+
+It is opt-in (`crossover = SpiralCrossover{T}()`), and only runs on the preconditioned problem once PDLP has stopped optimal.
+It works on the equality form, with a slack $s$ for the constraints:
 
 ```math
 \min_{x,s} \; c^\top x
 \quad\text{s.t.}\quad
 Ax - s = 0, \quad
 \ell_v \le x \le u_v, \quad
-\ell_c \le s \le u_c .
+\ell_c \le s \le u_c
 ```
 
-Columns split into a basic set $B$ and a nonbasic set $N$ pinned to a bound. Reduced costs are $z = c - A^\top y$. A basic column is fixed to a bound when its slack is no larger than $\gamma$ times the reduced cost pointing that way.
+Below, $A$ stands for the $m \times (n + m)$ matrix $[A \; -I]$, $x$ for $(x, s)$, and $c$, $\ell$, $u$ for the matching cost and bounds, so that the constraints read $Ax = 0$ and $\ell \le x \le u$.
 
-Each push moves along a ray of the current active set, from one least-squares solve. Weights $\eta,\omega$ and the perturbation scale $\delta$ default to $1$; $\tilde{c}$ and $\tilde{b}$ are that perturbation. $D$ is the set of columns with a near-zero reduced cost.
+### Pushes
+
+The columns split into a basic set $B$ and a nonbasic set $N$, whose variables sit at a bound. With reduced costs $z = c - A^\top y$, a basic variable is moved to $N$ when its distance to a bound is at most $\gamma$ times the reduced cost pointing toward that bound. The dual-active set $D$ holds the basic columns and those whose reduced cost is near zero.
+
+Primal and dual pushes move along rays that keep the equality constraints and the complementarity of the current sets:
 
 ```math
-\begin{align*}
-u &\in \arg\min \lVert A_B u - A_B \tilde{c}_B \rVert_2,
-& v_B &= -\frac{\eta}{\omega}(\tilde{c}_B - u),
-& x &\leftarrow x + \theta v, \\[4pt]
-w &\in \arg\min \lVert A_D w - \tilde{b} \rVert_2,
-& v_y &= \eta\,\omega\,(\tilde{b} - A_D w),
-& y &\leftarrow y + \theta v_y .
-\end{align*}
+x_B \leftarrow x_B - \theta\, \frac{\eta}{\omega}\, \Pi_{\ker A_B}\, \hat{c}_B,
+\qquad
+y \leftarrow y + \theta\, \eta\, \omega\, \Pi_{\ker A_D^\top}\, \hat{b}
 ```
 
-An exact primal solve puts $v_B$ in $\ker(A_B)$; an exact dual solve puts $v_y$ in $\ker(A_D^\top)$. The step $\theta$ is the ratio test: the first bound met by a basic variable, or the first nonbasic reduced cost that changes sign.
+where $\Pi$ is the orthogonal projection, computed as a least-squares residual. The step $\theta$ is given by a ratio test: the first bound met by a basic variable, or the first reduced cost outside $D$ that changes sign. Primal pushes are repeated while $B$ shrinks, then, if fewer than $m$ columns are left in $B$, dual pushes while $D$ grows.
+The perturbed cost $\hat{c} = c / (\|c\|_\infty + 1) + \delta_c$ and the right-hand side $\hat{b} = \delta_b$ use random $\delta_c, \delta_b$ uniform in $[0, \delta]$, which select one vertex among degenerate ones. The weights $\eta, \omega$ and the scale $\delta$ default to $1$.
 
-Each least-squares problem is one column-pivoted QR of the active columns. A consistent right-hand side then stays in their kernel. The shared `time_limit` is checked between rays. It is not checked inside a factorization.
+### Basis
 
-The columns the pushes left basic are kept. More than $m$ of them, or a rank-deficient set, leaves that point in place. Fewer than $m$, still full rank, and one QR on the orthogonal complement may add dual-active columns. The square step
+The nonbasic variables are set to their bounds, and the residual $r = -A_N x_N - A_B x_B$ is absorbed by the basic ones: the step $\Delta x_B \in \arg\min \|A_B \Delta x_B - r\|_2$ is cut by a ratio test, the blocking variable becomes nonbasic at its bound, and the step is repeated.
+
+When the pushes leave fewer than $m$ basic columns, all linearly independent, they are completed to a basis, first with columns of $D$, then with slacks of inequality constraints. The basic solution
 
 ```math
 A_B x_B = -A_N x_N, \qquad A_B^\top y = c_B
 ```
 
-writes $x_B$ only when that solution already lies within the bounds. The candidate replaces the PDLP point when its primal violation is finite and at most $\max(\texttt{termination\_reltol},\, v(x_{\mathrm{PDLP}}))$. Otherwise the incoming point stays.
+is a vertex when $x_B$ lies within its bounds. Otherwise, the crossover returns the point reached after the pushes, which must not move the objective by more than the duality gap of the PDLP point.
+
+### Acceptance
+
+The crossover point replaces the PDLP point only if it is still optimal and its relative KKT error, the largest of the three ratios in [Termination](@ref), is no larger. Otherwise, the PDLP point is kept with a warning.

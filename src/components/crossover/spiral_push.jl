@@ -20,7 +20,7 @@ function _spiral_ols_cols!(
         b::AbstractVector,
     )
     isempty(cols) && return xB
-    return ols!(xB, st.A[:, cols], b)
+    return _timed_ols!(st, xB, st.A[:, cols], b)
 end
 
 """Write soft-thresholded `scale * residual[k]` into `dest[cols[k]]`."""
@@ -101,7 +101,7 @@ end
 Mark dual-active columns (near-zero reduced cost on free / one-sided vars).
 
 The bound side of a nonbasic column stays the one chosen from where `x` sits.
-Retagging it from the sign of the reduced cost would flip [`_dual_ratio`](@ref).
+Retagging it from the sign of the reduced cost would flip `_dual_ratio`.
 """
 function _cal_dual_active!(st::_SpiralState)
     ε = st.zero_tol
@@ -174,5 +174,13 @@ function _dual_push!(st::_SpiralState, cx::SpiralCrossover, rng)
         _cal_dual_active!(st)
         st.n_dual_active <= st.n_dual_active_last && break
     end
+    return st
+end
+
+"""Primal pushes, then dual pushes while the basis is short of `m` columns."""
+function _spiral_pushes!(st::_SpiralState, cx::SpiralCrossover, rng, m::Int)
+    _primal_push!(st, cx, rng)
+    _time_up(st) && return st
+    st.n_basis < m ? _dual_push!(st, cx, rng) : _cal_dual_active!(st)
     return st
 end

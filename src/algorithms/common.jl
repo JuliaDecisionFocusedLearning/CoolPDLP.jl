@@ -8,6 +8,21 @@ A new algorithm is an abstract subtype `A` of `AbstractAlgorithmKind`, which may
 abstract type AbstractAlgorithmKind end
 
 """
+    AbstractCrossover
+
+Post-processing of the scaled point once PDLP has stopped `OPTIMAL`.
+Pass a concrete one as the `crossover` keyword of [`PDLP`](@ref) or [`PDHG`](@ref).
+"""
+abstract type AbstractCrossover end
+
+"""
+    NoCrossover()
+
+Default: `solve` returns the PDLP point as is.
+"""
+struct NoCrossover <: AbstractCrossover end
+
+"""
     Algorithm{A <: AbstractAlgorithmKind}
 
 # Fields
@@ -22,7 +37,7 @@ struct Algorithm{
         R <: RestartParameters,
         G <: GenericParameters,
         T <: TerminationParameters,
-        K <: SpiralCrossover,
+        K <: AbstractCrossover,
         X,
     }
     conversion::C
@@ -105,8 +120,8 @@ specific_parameters(::Type{<:AbstractAlgorithmKind}, ::Type) = NoParameters()
         termination_norm = L2Norm(),
         max_kkt_passes = 10^5,
         time_limit = Inf,
-        # run after an OPTIMAL solve; a non-OPTIMAL status is a no-op
-        crossover::SpiralCrossover{T} = SpiralCrossover{T}(),
+        # opt-in, e.g. `SpiralCrossover{T}()`; runs only after an OPTIMAL solve
+        crossover::AbstractCrossover = NoCrossover(),
         # specific to algorithm `A`, see `specific_parameters`
         kwargs...
     )
@@ -149,7 +164,7 @@ function Algorithm{A}(
         termination_norm = L2Norm(),
         max_kkt_passes = 10^5,
         time_limit = Inf,
-        crossover::SpiralCrossover{T} = SpiralCrossover{T}(),
+        crossover::AbstractCrossover = NoCrossover(),
         kwargs...
     ) where {A <: AbstractAlgorithmKind, T, Ti, M, B}
 
@@ -294,23 +309,13 @@ function solve(
     if !trivial_solve
         solve!(state, milp, algo)
     end
-    # Scaled point, before unprecondition. `solve!` stays allocation-free.
-    # No constraint rows: crossover is a no-op. A Reactant trace keeps the PDLP
-    # point: the host QR is not traceable, and `termination_status` must not run
-    # inside a compilation.
-    if !trivial_solve && !within_compile()
+    # Opt-in crossover on the scaled point, outside `solve!` (which stays allocation-free).
+    # Skipped after a trivial solve (no constraint row) and inside a Reactant trace: the host
+    # QR is not traceable, and `termination_status` must not run inside a compilation.
+    if !trivial_solve && !within_compile() && !(algo.crossover isa NoCrossover)
         remain = algo.generic.time_limit - state.stats.time_elapsed
         if termination_status(state.stats) == MOI.OPTIMAL && remain > 0
-            crossover!(
-                state.sol, milp, algo.crossover;
-                zero_tol = algo.step_size.zero_tol,
-                reltol = algo.termination.termination_reltol,
-                time_limit = remain,
-            )
-            # The point may have moved. The clock and the residuals follow it.
-            # The status stays the one that admitted the crossover.
-            state.stats.time_elapsed = current_time() - state.stats.starting_time
-            kkt_errors!(state.stats.err, state.scratch, state.sol, milp, algo.generic.termination_norm)
+            run_crossover!(state, milp, algo, remain)
         end
     end
     return get_solution(state, milp), state.stats

@@ -4,8 +4,10 @@
 `min ‖A x − b‖₂` by a column-pivoted QR of `A`.
 
 A square singular slice makes sparse `\\` throw `SingularException` (UMFPACK).
-The pivoted factor returns a basic solution instead, and a consistent
-`b = A c` still puts `c − x` in `ker(A)`.
+On a rank-deficient `A`, the pivoted factor returns the minimum-norm
+least-squares solution instead (complete orthogonal factorization), as
+`pinv(A) * b` would. Any least-squares solution `x` of a consistent `b = A c`
+puts `c − x` in `ker(A)`.
 """
 function ols!(x::AbstractVector{T}, A::AbstractMatrix, b::AbstractVector) where {T}
     m, n = size(A)
