@@ -186,3 +186,52 @@ The default $\epsilon_a = \epsilon_r$ gives back the purely relative criterion $
 Every quantity is that of the original problem, whatever the preconditioning.
 Restarts always compare errors in the $\ell_2$ norm.
 
+## Crossover
+
+A crossover turns the approximate PDLP solution into a basic one, i.e. a vertex of the feasible polyhedron. `SpiralCrossover` follows Algorithm 2 of:
+
+> Liu, Tianhao, and Haihao Lu. "A New Crossover Algorithm for LP Inspired by the Spiral Dynamic of PDHG." *arXiv preprint*, 2024. [arXiv:2409.14715](https://arxiv.org/abs/2409.14715)
+
+It is opt-in (`crossover = SpiralCrossover{T}()`), and only runs on the preconditioned problem once PDLP has stopped optimal.
+It works on the equality form, with a slack $s$ for the constraints:
+
+```math
+\min_{x,s} \; c^\top x
+\quad\text{s.t.}\quad
+Ax - s = 0, \quad
+\ell_v \le x \le u_v, \quad
+\ell_c \le s \le u_c
+```
+
+Below, $A$ stands for the $m \times (n + m)$ matrix $[A \; -I]$, $x$ for $(x, s)$, and $c$, $\ell$, $u$ for the matching cost and bounds, so that the constraints read $Ax = 0$ and $\ell \le x \le u$.
+
+### Pushes
+
+The columns split into a basic set $B$ and a nonbasic set $N$, whose variables sit at a bound. With reduced costs $z = c - A^\top y$, a basic variable is moved to $N$ when its distance to a bound is at most $\gamma$ times the reduced cost pointing toward that bound. The dual-active set $D$ holds the basic columns and those whose reduced cost is near zero.
+
+Primal and dual pushes move along rays that keep the equality constraints and the complementarity of the current sets:
+
+```math
+x_B \leftarrow x_B - \theta\, \frac{\eta}{\omega}\, \Pi_{\ker A_B}\, \hat{c}_B,
+\qquad
+y \leftarrow y + \theta\, \eta\, \omega\, \Pi_{\ker A_D^\top}\, \hat{b}
+```
+
+where $\Pi$ is the orthogonal projection, computed as a least-squares residual. The step $\theta$ is given by a ratio test: the first bound met by a basic variable, or the first reduced cost outside $D$ that changes sign. Primal pushes are repeated while $B$ shrinks, then, if fewer than $m$ columns are left in $B$, dual pushes while $D$ grows.
+The perturbed cost $\hat{c} = c / (\|c\|_\infty + 1) + \delta_c$ and the right-hand side $\hat{b} = \delta_b$ use random $\delta_c, \delta_b$ uniform in $[0, \delta]$, which select one vertex among degenerate ones. The weights $\eta, \omega$ and the scale $\delta$ default to $1$.
+
+### Basis
+
+The nonbasic variables are set to their bounds, and the residual $r = -A_N x_N - A_B x_B$ is absorbed by the basic ones: the step $\Delta x_B \in \arg\min \|A_B \Delta x_B - r\|_2$ is cut by a ratio test, the blocking variable becomes nonbasic at its bound, and the step is repeated.
+
+When the pushes leave fewer than $m$ basic columns, all linearly independent, they are completed to a basis, first with columns of $D$, then with slacks of inequality constraints. The basic solution
+
+```math
+A_B x_B = -A_N x_N, \qquad A_B^\top y = c_B
+```
+
+is a vertex when $x_B$ lies within its bounds. Otherwise, the crossover returns the point reached after the pushes, which must not move the objective by more than the duality gap of the PDLP point.
+
+### Acceptance
+
+The crossover point replaces the PDLP point only if it is still optimal and its relative KKT error, the largest of the three ratios in [Termination](@ref), is no larger. Otherwise, the PDLP point is kept with a warning.
