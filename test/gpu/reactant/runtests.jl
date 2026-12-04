@@ -487,6 +487,8 @@ else
     end
 end
 
+include("flow.jl")
+
 if REACTANT_BACKEND != "cpu"
     @testset verbose = true "GPU" begin
         include("gpu.jl")
