@@ -368,17 +368,24 @@ const REACTANT_EXT = Base.get_extension(CoolPDLP, :CoolPDLPReactantExt)
         state = initialize(milp, sol, algo; starting_time = time())
         return map(x -> to_rarray(x; track_numbers = true), (state, milp, algo))
     end
-    compiled_solve! = Reactant.with_config(;
+    function plain_solve(algo)
+        milp, sol = preprocess(milp0, sol0, algo)
+        state = initialize(milp, sol, algo; starting_time = time())
+        solve!(state, milp, algo)
+        return state
+    end
+    # the only compiled program of this test, compiled with the parameters of `algo1`
+    solve_compiled_for_algo1! = Reactant.with_config(;
         dot_general_precision = Reactant.PrecisionConfig.HIGHEST
     ) do
         @compile solve!(compiled_inputs(algo1)...)
     end
-    state1, _ = solve_plain_and_compiled(algo1)
-    state2, _ = solve_plain_and_compiled(algo2)
+    state1, state2 = plain_solve(algo1), plain_solve(algo2)
     # otherwise the comparison below could not tell the two sets of parameters apart
     @test unwrap(state2.sol.x) != unwrap(state1.sol.x)
+    # run with the parameters of `algo2`, the program follows them and not those of `algo1`
     inputs2 = compiled_inputs(algo2)
-    compiled_solve!(inputs2...)
+    solve_compiled_for_algo1!(inputs2...)
     test_agreement(state2, first(inputs2); rtol = 1.0e-8)
 end
 
