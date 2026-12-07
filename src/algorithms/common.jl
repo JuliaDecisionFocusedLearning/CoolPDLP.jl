@@ -56,6 +56,7 @@ end
         zero_tol = 1.0e-8,
         spectral_norm_reltol = 1.0e-3,
         spectral_norm_maxiter = 1000,
+        spectral_norm_restart = 32,
         # restart
         sufficient_decay = 0.2,
         necessary_decay = 0.8,
@@ -88,6 +89,7 @@ function Algorithm{A}(
         zero_tol = 1.0e-8,
         spectral_norm_reltol = 1.0e-3,
         spectral_norm_maxiter = 1000,
+        spectral_norm_restart = 32,
         # restart
         sufficient_decay = 0.2,
         necessary_decay = 0.8,
@@ -116,6 +118,7 @@ function Algorithm{A}(
         zero_tol = _T(zero_tol),
         spectral_norm_reltol = _T(spectral_norm_reltol),
         spectral_norm_maxiter,
+        spectral_norm_restart,
     )
     restart = RestartParameters(;
         sufficient_decay = _T(sufficient_decay),

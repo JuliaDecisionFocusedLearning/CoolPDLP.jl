@@ -69,6 +69,7 @@ end
     @test_throws UndefKeywordError CoolPDLP.spectral_norm(A, Aᵀ; reltol = 1.0e-7)
     @test_throws UndefKeywordError CoolPDLP.spectral_norm(A, Aᵀ; maxiter = 1000)
     @test_throws ArgumentError CoolPDLP.spectral_norm(A, Aᵀ; reltol = 1.0e-7, maxiter = 0)
+    @test_throws ArgumentError CoolPDLP.spectral_norm(A, Aᵀ; reltol = 1.0e-7, maxiter = 1000, restart = 0)
 end
 
 @testset "Spectral norm of a zero matrix is exactly zero" begin
@@ -106,6 +107,9 @@ end
     for K′ in (K, adapt(JLBackend(), GPUSparseMatrixCSR(K)))
         s = @test_logs CoolPDLP.spectral_norm(K′, K′; reltol = 1.0e-10, maxiter = 1000)
         @test s ≈ 1.0 rtol = 1.0e-8
+        # shorter cycles take more of them, but converge to the same value
+        s8 = @test_logs CoolPDLP.spectral_norm(K′, K′; reltol = 1.0e-10, maxiter = 1000, restart = 8)
+        @test s8 ≈ 1.0 rtol = 1.0e-8
     end
 end
 
