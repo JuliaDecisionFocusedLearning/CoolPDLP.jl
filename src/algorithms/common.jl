@@ -80,6 +80,8 @@ specific_parameters(::Type{<:AbstractAlgorithmKind}, ::Type) = NoParameters()
         # preconditioning
         chambolle_pock_alpha = 1.0,
         ruiz_iter = 10,
+        curtis_reid_iter = 20,
+        bound_objective_rescaling = BoundObjectiveRescaling(),
         # step sizes
         invnorm_scaling = 0.9,
         primal_weight_damping = 0.5,
@@ -112,6 +114,9 @@ The algorithm stops when, for every instance, the KKT errors meet
 [`termination_margin!!`](@ref)), with the residuals measured in the norm `termination_norm`
 (a [`TerminationNorm`](@ref)). The default `termination_abstol = termination_reltol`
 is the purely relative criterion `error / (1 + norm) ≤ termination_reltol`.
+
+The preconditioning stages and the bound and objective rescaling are described on the math page
+of the documentation.
 """
 function Algorithm{A}(
         # conversion
@@ -122,6 +127,8 @@ function Algorithm{A}(
         # preconditioning
         chambolle_pock_alpha = 1.0,
         ruiz_iter = 10,
+        curtis_reid_iter = 20,
+        bound_objective_rescaling = BoundObjectiveRescaling(),
         # step sizes
         invnorm_scaling = 0.9,
         primal_weight_damping = 0.5,
@@ -151,7 +158,9 @@ function Algorithm{A}(
     )
     preconditioning = PreconditioningParameters(;
         chambolle_pock_alpha = _T(chambolle_pock_alpha),
-        ruiz_iter
+        ruiz_iter,
+        curtis_reid_iter,
+        bound_objective_rescaling,
     )
     step_size = StepSizeParameters(;
         invnorm_scaling = _T(invnorm_scaling),
@@ -250,6 +259,9 @@ function preprocess(
     prec = pdlp_preconditioner(milp_init_cpu, algo.preconditioning)
     milp_cpu = precondition(milp_init_cpu, prec)
     sol_cpu = precondition(sol_init_cpu, prec)
+    milp_cpu, sol_cpu = rescale_bounds_objective(
+        milp_cpu, sol_cpu, algo.preconditioning.bound_objective_rescaling
+    )
 
     # moving to GPU
     milp = perform_conversion(milp_cpu, algo.conversion)
@@ -285,7 +297,7 @@ function solve(
     if !trivial_solve
         solve!(state, milp, algo)
     end
-    return get_solution(state, milp), state.stats
+    return get_solution(state, milp, algo), state.stats
 end
 
 function try_solve_noconstraints!(state::AbstractState, milp::MILP, algo::Algorithm)
@@ -389,6 +401,8 @@ Close the progress bar built by [`init_progress`](@ref), unless it was skipped.
 finish_progress!(prog) = finish!(prog)
 finish_progress!(::NoProgress) = nothing
 
-function get_solution(state::AbstractState, milp::MILP)
-    return unprecondition(state.sol, Preconditioner(milp))
+function get_solution(state::AbstractState, milp::MILP, algo::Algorithm)
+    rescaling = algo.preconditioning.bound_objective_rescaling
+    sol = unrescale_bounds_objective(state.sol, milp, rescaling)
+    return unprecondition(sol, Preconditioner(milp))
 end
