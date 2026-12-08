@@ -98,6 +98,7 @@ specific_parameters(::Type{<:AbstractAlgorithmKind}, ::Type) = NoParameters()
         show_progress = false,
         check_every = 100,
         record_error_history = true,
+        batch_compaction = NoCompaction(),
         # termination
         termination_reltol = 1.0e-4,
         termination_abstol = termination_reltol,
@@ -127,6 +128,10 @@ checks cost two KKT passes each, which do not count towards `max_kkt_passes`.
 
 The preconditioning stages and the bound and objective rescaling are described on the math page
 of the documentation.
+
+With `batch_compaction = CompactBatch()`, a batch of at least four instances (by default) solves the
+instances still running as a smaller batch once at least half of it has terminated, so that the frozen
+instances stop paying for their columns of the products (see [`BatchCompaction`](@ref)).
 """
 function Algorithm{A}(
         # conversion
@@ -155,6 +160,7 @@ function Algorithm{A}(
         show_progress = false,
         check_every = 100,
         record_error_history = true,
+        batch_compaction = NoCompaction(),
         # termination
         termination_reltol = 1.0e-4,
         termination_abstol = termination_reltol,
@@ -193,6 +199,7 @@ function Algorithm{A}(
         show_progress,
         check_every,
         record_error_history,
+        batch_compaction,
         time_limit,
         termination_norm,
         bound_multiplier,
