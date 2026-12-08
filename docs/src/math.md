@@ -173,11 +173,14 @@ D_1 = D_1^{\mathrm{cp}} D_1^{\mathrm{ruiz}} \qquad D_2 = D_2^{\mathrm{ruiz}} D_2
 
 ## Mixed precision
 
-`Algorithm{A}(T, Ti, M, Tm)` stores the constraint matrices $A$ and $A^\top$ with element type `Tm` while the iterates, step sizes and KKT errors stay in `T`: e.g. `PDLP(Float64, Int, GPUSparseMatrixCSR, Float32)`.
-Preconditioning happens on the CPU in the input precision, before the matrices are rounded.
-The products by `SparseMatrixCSC` and by the `GPUSparseMatrixCOO`, `GPUSparseMatrixCSR` and `GPUSparseMatrixELL` formats read the matrix in `Tm` but accumulate in `T`, which reduces the bytes read per nonzero (by a quarter with `Int` indices and `Tm = Float32`, a third with `Int32` indices), while the vectors are still read in `T`.
-These are the formats that mixed precision is tested with: cuSPARSE matrices with an element type other than `T` are untested.
-The spectral norm estimate of the step size runs with vectors in `T`, on the rounded matrix that the iterations use.
+With mixed precision (`Algorithm{A}(T, Ti, M, Tm)` with `Tm` other than `T`, e.g. `PDLP(Float64, Int, GPUSparseMatrixCSR, Float32)`), the solver works with a perturbed problem.
+After preconditioning, each entry of the constraint matrix is rounded to `Tm`:
 
-The solver then solves the problem with the rounded matrices, not the original one: each entry carries a relative error up to $\epsilon(\mathtt{Tm})/2$, and the KKT errors it measures are those of the rounded problem.
-`termination_reltol` must therefore be at least `eps(Tm)` (about $1.2 \cdot 10^{-7}$ for `Float32`), or `Algorithm` throws an `ArgumentError`.
+```math
+\hat{a}_{ij} = a_{ij} (1 + \delta_{ij}), \qquad |\delta_{ij}| \leq \epsilon(\mathtt{Tm}) / 2,
+```
+
+while $c$, the bounds and every iterate stay in `T`.
+The iterations then solve the problem with $\hat{A}$ instead of $A$, and the KKT errors that decide termination are those of this rounded problem.
+A solution with relative KKT error $\epsilon_r$ for $\hat{A}$ is one for $A$ up to an extra error of order $\epsilon(\mathtt{Tm}) \|A\| \|x\|$ in the primal residual and $\epsilon(\mathtt{Tm}) \|A\| \|y\|$ in the dual residual.
+A relative tolerance below $\epsilon(\mathtt{Tm})$ would therefore only be met for the rounded problem, so `termination_reltol` must be at least `eps(Tm)` (about $1.2 \cdot 10^{-7}$ for `Float32`), as well as `eps(T)`.

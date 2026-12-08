@@ -42,7 +42,11 @@ end
     A = copy(milp.A)
     A.nzval[1] = 1.0e5
     milp_big = MILP(; milp.c, milp.lv, milp.uv, A, milp.lc, milp.uc)
-    @test_throws "non-finite" CoolPDLP.set_matrix_eltype(Float16, milp_big)
+    @test_throws "overflows" CoolPDLP.set_matrix_eltype(Float16, milp_big)
+    # an entry that was already infinite is left to the rest of the solver
+    A.nzval[1] = Inf
+    milp_inf = MILP(; milp.c, milp.lv, milp.uv, A, milp.lc, milp.uc)
+    @test CoolPDLP.set_matrix_eltype(Float16, milp_inf).A isa SparseMatrixCSC{Float16, Int}
 end
 
 @testset "Relax" begin

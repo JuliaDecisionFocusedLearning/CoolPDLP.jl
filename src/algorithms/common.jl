@@ -40,13 +40,18 @@ struct Algorithm{
     end
 end
 
+# relative precision of a number type, below which a relative tolerance means nothing: `eps`
+# for floating-point types, and zero for exact or other types (`Rational`, `ForwardDiff.Dual`)
+relative_precision(::Type{S}) where {S <: AbstractFloat} = eps(S)
+relative_precision(::Type) = false
+
 """
     Algorithm{:ALGNAME}(
         # conversion
         _T::Type{T} = Float64,
         ::Type{Ti} = Int,
         ::Type{M} = SparseMatrixCSC,
-        ::Type{Tm} = Nothing;
+        ::Type{Tm} = _T;
         backend::B = CPU(),
         # preconditioning
         chambolle_pock_alpha = 1.0,
@@ -76,14 +81,21 @@ end
 Constructor for algorithm configs.
 
 `Tm` stores the matrices in another precision than `T` (experimental mixed precision, see the
-math page), and requires `termination_reltol ≥ eps(Tm)`.
+math page). A positive `termination_reltol` must be at least `eps(T)` and `eps(Tm)` for floating-point types.
+
+With mixed precision, preconditioning happens on the CPU in the input precision, before the
+matrices are rounded. The products by `SparseMatrixCSC`, `GPUSparseMatrixCOO`,
+`GPUSparseMatrixCSR` and `GPUSparseMatrixELL` read the matrix in `Tm` and accumulate in `T`, which
+reduces the bytes read per nonzero (by a quarter with `Int` indices and `Tm = Float32`, a third
+with `Int32` indices). cuSPARSE matrices with an element type other than `T` are untested. The
+spectral norm estimate of the step size runs with vectors in `T`, on the rounded matrix.
 """
 function Algorithm{A}(
         # conversion
         _T::Type{T} = Float64,
         ::Type{Ti} = Int,
         ::Type{M} = SparseMatrixCSC,
-        ::Type{Tm} = Nothing;
+        ::Type{Tm} = _T;
         backend::B = CPU(),
         # preconditioning
         chambolle_pock_alpha = 1.0,
@@ -113,10 +125,13 @@ function Algorithm{A}(
     conversion = ConversionParameters(
         T, Ti, M, Tm; backend,
     )
-    # the KKT errors are measured with the rounded matrices, which are only within about
-    # `eps(Tm)` (relative) of the original ones: a tighter tolerance would be met on paper only
-    if Tm <: AbstractFloat && Tm !== T && termination_reltol < eps(Tm)
-        throw(ArgumentError("termination_reltol = $termination_reltol is below eps($Tm) = $(eps(Tm)), the accuracy of the matrices stored in $Tm"))
+    # the iterates are computed in `T` and the KKT errors are measured with the matrices
+    # rounded to `Tm`: a positive relative tolerance below the precision of either would be met
+    # on paper only, if at all (zero disables the relative stop)
+    for S in (T, Tm)
+        iszero(termination_reltol) || termination_reltol >= relative_precision(S) || throw(
+            ArgumentError("termination_reltol = $termination_reltol is below eps($S) = $(eps(S))")
+        )
     end
     preconditioning = PreconditioningParameters(;
         chambolle_pock_alpha = _T(chambolle_pock_alpha),

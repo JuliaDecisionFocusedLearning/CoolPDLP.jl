@@ -28,6 +28,8 @@ using Test
     @test MILP(; c, lv, uv, A = round.(Int, A), lc, uc) isa MILP{Float64}
     @test MILP(; c, lv, uv, A = Float32.(A), lc, uc).At isa SparseMatrixCSC{Float32}
     @test_throws ArgumentError MILP(; c, lv, uv, A = Float32.(A), At, lc, uc)
+    # but not a wider one, whose products the vectors could not hold
+    @test_throws ArgumentError MILP(; c = Float32.(c), lv = Float32.(lv), uv = Float32.(uv), A, lc = Float32.(lc), uc = Float32.(uc))
     # any number type shared by the vectors and the matrices is accepted
     r = MILP(;
         c = [1 // 1, 2 // 1], lv = [0 // 1, 0 // 1], uv = [1 // 1, 1 // 1],

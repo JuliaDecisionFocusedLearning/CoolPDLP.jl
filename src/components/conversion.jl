@@ -7,7 +7,7 @@
 - `Ti`: integer type to convert indices to
 - `M`: matrix constructor to use on the constraints
 - `B`: backend type
-- `Tm`: floating point type to store the matrices `A` and `Aᵀ` in, or `Nothing` for `T`
+- `Tm`: element type to store the matrices `A` and `Aᵀ` in (`T` to keep the vectors' one), or `Nothing` to leave it
 
 # Fields
 
@@ -40,7 +40,7 @@ ConversionParameters() = ConversionParameters(Nothing, Nothing, Nothing; backend
 
 function Base.show(io::IO, params::ConversionParameters{T, Ti, M, B, Tm}) where {T, Ti, M, B, Tm}
     (; backend) = params
-    matrix = Tm <: Nothing ? "" : ", matrix_eltype=$Tm"
+    matrix = (Tm <: Nothing || Tm === T) ? "" : ", matrix_eltype=$Tm"
     return print(io, "ConversionParameters: types=($T, $Ti, $M)$matrix, backend=$backend")
 end
 
@@ -57,7 +57,7 @@ function perform_conversion(
     end
     # after `set_eltype`, so that the vectors keep `T`, and before `set_matrix_type`, so that
     # the matrix formats are built directly in `Tm`
-    if !(Tm == Nothing)
+    if !(Tm == Nothing || Tm == T)
         milp = set_matrix_eltype(Tm, milp)
     end
     if !(M == Nothing)

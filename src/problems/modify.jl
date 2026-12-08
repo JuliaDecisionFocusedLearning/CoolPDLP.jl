@@ -38,7 +38,7 @@ end
     set_matrix_eltype(Tm, milp)
 
 Change the element type of the matrices `A` and `At` inside `milp` to `Tm`, leaving the
-vectors alone. Throw an `ArgumentError` if a stored entry is not finite after rounding
+vectors alone. Throw an `ArgumentError` if rounding makes a finite stored entry infinite
 (e.g. above `floatmax(Float16)`).
 """
 function set_matrix_eltype(::Type{Tm}, milp::MILP) where {Tm}
@@ -47,8 +47,8 @@ function set_matrix_eltype(::Type{Tm}, milp::MILP) where {Tm}
         int_var, var_names, con_names, dataset, name, path,
     ) = milp
     A_Tm = set_eltype(Tm, A)
-    if !all(isfinite, stored_values(A_Tm))
-        throw(ArgumentError("Rounding the constraint matrix to $Tm gives non-finite entries"))
+    if any(((a, a_Tm),) -> isfinite(a) && !isfinite(a_Tm), zip(stored_values(A), stored_values(A_Tm)))
+        throw(ArgumentError("Rounding the constraint matrix to $Tm overflows some of its entries"))
     end
     return MILP(;
         c, c0, lv, uv,

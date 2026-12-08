@@ -125,6 +125,10 @@ struct MILP{
             throw(ArgumentError("Element type not consistent: $(map(eltype, numbers))"))
         elseif !all(x -> eltype(x) === Tm, matrices)
             throw(ArgumentError("Matrix element type not consistent: $(map(eltype, matrices))"))
+        elseif promote_type(T, Tm) !== T
+            # the products are stored in vectors of type `T`: a wider matrix would be rounded
+            # to `T` at every product, and the iterates could not represent its products
+            throw(ArgumentError("Matrix element type $Tm does not promote to the vector element type $T"))
         end
 
         common_backend(c, lv, uv, A, At, lc, uc, D1, D2)

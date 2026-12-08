@@ -48,6 +48,11 @@ end
     # the KKT errors are those of the `Float32` matrices: a tolerance below `eps(Float32)` would
     # be reported as met without being so on the original problem
     @test_throws ArgumentError PDLP(Float64, Int, M, Float32; backend, termination_reltol = 1.0e-8)
+    # the matrices keep the vectors' element type by default, whose precision bounds the
+    # tolerance too, and exact types bound nothing
+    @test PDLP(Float32).conversion isa CoolPDLP.ConversionParameters{Float32, Int, <:Any, <:Any, Float32}
+    @test_throws ArgumentError PDLP(Float32; termination_reltol = 1.0e-8)
+    @test PDLP(Rational{Int}; termination_reltol = 0) isa CoolPDLP.Algorithm
     algo = PDLP(Float64, Int, M, Float32; backend, termination_reltol = 1.0e-6)
     sol_mixed, stats = solve(afiro, algo)
     @test CoolPDLP.termination_status(stats) == CoolPDLP.MOI.OPTIMAL
