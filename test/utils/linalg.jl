@@ -69,6 +69,7 @@ end
     @test_throws UndefKeywordError CoolPDLP.spectral_norm(A, Aᵀ; reltol = 1.0e-7)
     @test_throws UndefKeywordError CoolPDLP.spectral_norm(A, Aᵀ; maxiter = 1000)
     @test_throws ArgumentError CoolPDLP.spectral_norm(A, Aᵀ; reltol = 1.0e-7, maxiter = 0)
+    @test_throws ArgumentError CoolPDLP.spectral_norm(A, Aᵀ; reltol = 1.0e-7, maxiter = 1000, restart = 0)
 end
 
 @testset "Spectral norm of a zero matrix is exactly zero" begin
@@ -106,6 +107,9 @@ end
     for K′ in (K, adapt(JLBackend(), GPUSparseMatrixCSR(K)))
         s = @test_logs CoolPDLP.spectral_norm(K′, K′; reltol = 1.0e-10, maxiter = 1000)
         @test s ≈ 1.0 rtol = 1.0e-8
+        # shorter cycles take more of them, but converge to the same value
+        s8 = @test_logs CoolPDLP.spectral_norm(K′, K′; reltol = 1.0e-10, maxiter = 1000, restart = 8)
+        @test s8 ≈ 1.0 rtol = 1.0e-8
     end
 end
 
@@ -173,14 +177,13 @@ end
     ref = opnorm(Matrix(S), 2)
     A16 = convert(SparseMatrixCSC{Float16, Int}, S)
     A = convert(SparseMatrixCSC{BigFloat, Int}, S)
-    # precisions outside LAPACK need GenericLinearAlgebra: loaded last, since it extends LinearAlgebra
-    @test_throws "load GenericLinearAlgebra" CoolPDLP.spectral_norm(A16, sparse(transpose(A16)); reltol = 1.0e-2, maxiter = 1000)
-    @test_throws "load GenericLinearAlgebra" CoolPDLP.spectral_norm(A, sparse(transpose(A)); reltol = 1.0e-2, maxiter = 1000)
-    @eval using GenericLinearAlgebra: GenericLinearAlgebra
-    s = Base.invokelatest(CoolPDLP.spectral_norm, A16, sparse(transpose(A16)); reltol = 1.0e-2, maxiter = 1000)
+    # the bidiagonal SVD runs in `Float32` for `Float16` and in `Float64` for `BigFloat`
+    s = CoolPDLP.spectral_norm(A16, sparse(transpose(A16)); reltol = 1.0e-2, maxiter = 1000)
     @test s isa Float16
     @test s ≈ ref rtol = 1.0e-2
-    s = Base.invokelatest(CoolPDLP.spectral_norm, A, sparse(transpose(A)); reltol = BigFloat(1.0e-40), maxiter = 1000)
+    s = CoolPDLP.spectral_norm(A, sparse(transpose(A)); reltol = BigFloat(1.0e-12), maxiter = 1000)
     @test s isa BigFloat
-    @test s ≈ maximum(GenericLinearAlgebra.svdvals!(Matrix(A))) rtol = 1.0e-35
+    @test s ≈ ref rtol = 1.0e-12
+    # which cannot resolve a tolerance below its own precision
+    @test_throws ArgumentError CoolPDLP.spectral_norm(A, sparse(transpose(A)); reltol = BigFloat(1.0e-40), maxiter = 1000)
 end

@@ -169,16 +169,41 @@ Base.adjoint(op::KrylovOperator) = KrylovOperator(op.Kᵀ, op.K)
 LinearAlgebra.mul!(y::AbstractVector, op::KrylovOperator, x::AbstractVector) = mul!(y, op.K, x)
 
 """
-    spectral_norm(K, Kᵀ, T = eltype(K); reltol, maxiter)
+    spectral_norm(K, Kᵀ, T = eltype(K); reltol, maxiter, restart = 32)
 
 Return an iterative estimate `σ` of the spectral norm `‖K‖₂`, from a deterministic start and
-with at most `maxiter` products by `K` and `maxiter + cld(maxiter, 32)` by `Kᵀ`, accepted
+with at most `maxiter` products by `K` and `maxiter + cld(maxiter, restart)` by `Kᵀ`, accepted
 once `K` has a singular value within `reltol * σ` of it. `maxiter ≥ 1` must not depend on
-the size of `K` (#95).
+the size of `K` (#95). Golub–Kahan restarts every `restart ≥ 1` steps, which bounds its memory
+to `restart` vectors of length `m`.
 
 The iterations use vectors with element type `T`, which may be wider than `eltype(K)`.
 
 On non-convergence, warn and return the estimate `σ + residual`, inflated by the residual bound.
+
+# Method
+
+Starting from `u₁ = b / ‖b‖`, `k` steps of Golub–Kahan bidiagonalization build orthonormal
+`Uₖ₊₁ = [u₁ … uₖ₊₁]` (`m × (k+1)`) and `Vₖ = [v₁ … vₖ]` (`n × k`) such that
+
+    Kᵀ Uₖ = Vₖ Lₖᵀ    and    K Vₖ = Uₖ₊₁ L̄ₖ,
+
+where `Lₖ` is the `k × k` lower bidiagonal matrix with diagonal `α₁ … αₖ` and subdiagonal
+`β₂ … βₖ`, and `L̄ₖ` is `Lₖ` with the extra row `βₖ₊₁ eₖᵀ` below it. The singular values of
+`Lₖ` (Ritz values) approach the extreme singular values of `K`, the largest first: this is
+Lanczos on `K Kᵀ`, which converges much faster than the power method on the same products.
+
+If `Lₖ = P Σ Qᵀ` and `(σ, p, q)` is its top singular triplet, then `ũ = Uₖ p` and `ṽ = Vₖ q`
+satisfy `Kᵀ ũ = σ ṽ` exactly and `K ṽ - σ ũ = βₖ₊₁ qₖ uₖ₊₁`, so the residual of the pair is
+`r = βₖ₊₁ |qₖ|`. Since `(K ṽ, Kᵀ ũ)` is within `r` of `σ (ũ, ṽ)`, `K` has a singular value in
+`[σ - r, σ + r]`: we stop once `r ≤ reltol * σ`, and `σ + r` is an upper bound on that singular
+value otherwise. This is not a bound on `‖K‖₂` itself, since a start orthogonal to its top
+singular vectors never sees it, which the random start makes improbable.
+
+The cost of `k` steps is `k` products by `K` and `k + 1` by `Kᵀ`, `O(k (m + n))` storage and an
+`O(k²)` bidiagonal SVD. To keep the storage bounded, after `restart` steps we start again from
+the current top left Ritz vector `ũ = Uₖ p` (an explicit restart). This keeps the best direction
+found so far, and the convergence of the next cycle starts from it.
 """
 function spectral_norm(
         K::AbstractMatrix{<:Number},
@@ -186,34 +211,51 @@ function spectral_norm(
         ::Type{T} = eltype(K);
         reltol::Number,
         maxiter::Integer,
+        restart::Integer = 32,
     ) where {T <: Number}
     m, n = size(K)
     maxiter >= 1 || throw(ArgumentError("`maxiter` must be positive, got $maxiter"))
+    restart >= 1 || throw(ArgumentError("`restart` must be positive, got $restart"))
     (m == 0 || n == 0) && return zero(T)
-    # LAPACK in `Float32` and `Float64`, GenericLinearAlgebra for other precisions
-    if !hasmethod(LinearAlgebra.svd!, Tuple{Bidiagonal{T, Vector{T}}})
-        msg = "`spectral_norm` needs the SVD of a `Bidiagonal{$T}`: load GenericLinearAlgebra to provide it"
-        throw(ArgumentError(msg))
-    end
+    # the bidiagonal SVD is tiny, so it runs in a precision LAPACK supports, which must resolve `reltol`
+    S = svd_type(T)
+    S === T || reltol >= eps(S) || throw(
+        ArgumentError("`reltol = $reltol` is below the precision `eps($S)` in which `spectral_norm` computes the SVD of its $T bidiagonal")
+    )
     b = copyto!(allocate(get_backend(K), T, m), randn(StableRNG(0), T, m))
-    b′ = similar(b, min(32, maxiter))
+    b′ = similar(b, min(restart, maxiter))
     σ, residual = zero(T), typemax(T)
-    for start in 1:32:maxiter
-        # restart Golub–Kahan every `k ≤ 32` steps, from the top left Ritz vector
-        k = min(32, maxiter - start + 1)
+    for start in 1:restart:maxiter
+        # one cycle of `k ≤ restart` Golub–Kahan steps from `b`, which `golub_kahan` normalizes
+        k = min(restart, maxiter - start + 1)
         _, U, _, L = golub_kahan(KrylovOperator(K, Kᵀ), b, k; allow_breakdown = true)
-        nz = nonzeros(L)  # stored column by column: `αᵢ = L[i, i]` and `βᵢ₊₁ = L[i + 1, i]`
-        F = LinearAlgebra.svd!(Bidiagonal(nz[1:2:(2k - 1)], nz[2:2:(2k - 2)], :L))
+        # `L` is `L̄ₖ`, stored column by column: `αᵢ = L[i, i]` and `βᵢ₊₁ = L[i + 1, i]`
+        nz = nonzeros(L)
+        # SVD `Lₖ = P Σ Qᵀ` of the square part, with `F.U = P` and `F.V = Q`
+        F = LinearAlgebra.svd!(Bidiagonal(S.(nz[1:2:(2k - 1)]), S.(nz[2:2:(2k - 2)]), :L))
         i = argmax(F.S)
+        # top Ritz value `σ` and its residual `βₖ₊₁ |qₖ|`, with `βₖ₊₁ = nz[2k]`
         σ, residual = T(F.S[i]), nz[2k] * T(abs(F.V[k, i]))
         residual <= reltol * σ && return σ
-        copyto!(b′, 1, F.U, (i - 1) * k + 1, k)  # column `i` of the `k × k` matrix `F.U`
+        # restart from the top left Ritz vector `Uₖ p`, with `p` column `i` of `P`
+        copyto!(b′, 1, T.(view(F.U, :, i)), 1, k)
         mul!(b, view(U, :, 1:k), view(b′, 1:k))
     end
     estimate = σ + residual
     @warn "Spectral norm estimate did not converge within $maxiter iterations (residual $residual > $(reltol * σ)), using the inflated estimate $estimate"
     return estimate
 end
+
+"""
+    svd_type(T)
+
+Precision of the bidiagonal SVD of [`spectral_norm`](@ref) for matrices of element type `T`: `T`
+itself when LAPACK supports it, `Float32` for `Float16`, which holds it exactly, and `Float64`
+otherwise, which is ample for a step size.
+"""
+svd_type(::Type{T}) where {T <: LinearAlgebra.BlasReal} = T
+svd_type(::Type{Float16}) = Float32
+svd_type(::Type) = Float64
 
 column_norm(A::AbstractMatrix, j::Integer, p) = norm(view(A, :, j), p)
 column_norm(A::SparseMatrixCSC, j::Integer, p) = norm(view(nonzeros(A), nzrange(A, j)), p)

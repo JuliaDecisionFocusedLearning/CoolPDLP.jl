@@ -88,10 +88,10 @@ function sametype_transpose(A::GPUSparseMatrixELL)
 end
 
 @kernel function spmv_ell!(
-        c::AbstractVector{T},
+        c::StridedVector{T},
         A_colval::AbstractMatrix{Ti},
         A_nzval::AbstractMatrix,
-        b::AbstractVector{T},
+        b::StridedVector{T},
         α::Number,
         β::Number
     ) where {T, Ti}
@@ -107,9 +107,9 @@ end
 end
 
 function sparse_mul!(
-        c::AbstractVector{T},
+        c::StridedVector{T},
         A::GPUSparseMatrixELL,
-        b::AbstractVector{T},
+        b::StridedVector{T},
         α::Number,
         β::Number
     ) where {T <: Number}

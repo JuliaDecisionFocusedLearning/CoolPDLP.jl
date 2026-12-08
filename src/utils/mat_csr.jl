@@ -74,11 +74,11 @@ function sametype_transpose(A::GPUSparseMatrixCSR)
 end
 
 @kernel function spmv_csr!(
-        c::AbstractVector{T},
+        c::StridedVector{T},
         A_rowptr::DenseVector{Ti},
         A_colval::DenseVector{Ti},
         A_nzval::DenseVector,
-        b::AbstractVector{T},
+        b::StridedVector{T},
         α::Number,
         β::Number
     ) where {T, Ti}
@@ -92,9 +92,9 @@ end
 end
 
 function sparse_mul!(
-        c::AbstractVector{T},
+        c::StridedVector{T},
         A::GPUSparseMatrixCSR,
-        b::AbstractVector{T},
+        b::StridedVector{T},
         α::Number,
         β::Number
     ) where {T <: Number}
