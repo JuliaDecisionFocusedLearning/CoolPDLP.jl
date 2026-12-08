@@ -4,8 +4,8 @@ Batch compaction
 A frozen instance of a batch (see `freeze_terminated!`) still pays for its columns of the sparse
 products, so once most of a batch has terminated, the slowest instances drag the finished ones
 along until the end. With `batch_compaction = CompactBatch()`, the solve loops call
-`maybe_compact!` after every check: once at least half of a batch of at least
-`COMPACTION_MIN_BATCH` instances is frozen, the instances still running are copied into a smaller
+`maybe_compact!` after every check: once few enough instances of a large enough
+batch are still running (see `CompactBatch`), the instances still running are copied into a smaller
 batch of the same type (`columns`), solved to the end (compacting again if need be), and written
 back (`scatter_columns!`).
 
@@ -15,9 +15,6 @@ fields hold one entry (or one column) per instance and which are shared by the w
 A compiled Reactant solve never compacts, since that would change the shapes of the compiled
 program: `maybe_compact!` only acts outside a compilation, on a `Bool` stop flag.
 =#
-
-"Smallest batch which [`maybe_compact!`](@ref) compacts."
-const COMPACTION_MIN_BATCH = 4
 
 ## Arrays and numbers
 
@@ -99,12 +96,9 @@ function scatter_columns!(dest::InfeasibilityWorkspace, src::InfeasibilityWorksp
     return dest
 end
 
-# the counters are shared by the whole batch
-columns(it::IterationCounter, ::AbstractVector{Int}) = IterationCounter(it.outer, it.inner, it.total)
-function scatter_columns!(dest::IterationCounter, src::IterationCounter, ::AbstractVector{Int})
-    dest.outer, dest.inner, dest.total = src.outer, src.inner, src.total
-    return dest
-end
+# the counters are shared by the whole batch, so the smaller batch advances the same ones
+columns(it::IterationCounter, ::AbstractVector{Int}) = it
+scatter_columns!(dest::IterationCounter, ::IterationCounter, ::AbstractVector{Int}) = dest
 
 columns(rs::RestartStats, idx::AbstractVector{Int}) = RestartStats(
     columns(rs.restart_from_avg, idx),
@@ -327,8 +321,8 @@ end
 """
     maybe_compact!(state, milp, algo, prog, must_terminate)
 
-Called by the solve loops after every check. With `batch_compaction = CompactBatch()`, when at
-least half of a batch of at least [`COMPACTION_MIN_BATCH`](@ref) instances is frozen, solve the
+Called by the solve loops after every check. With `batch_compaction = CompactBatch()`, when few
+enough instances of a large enough batch are still running (see [`CompactBatch`](@ref)), solve the
 instances still running as a smaller batch, write them back into `state` and return `true`;
 otherwise return `must_terminate`.
 
@@ -339,18 +333,19 @@ function maybe_compact!(state::AbstractState, milp::MILP, algo::Algorithm, prog,
 end
 maybe_compact!(::NoCompaction, ::AbstractState, ::MILP, ::Algorithm, prog, must_terminate) = must_terminate
 maybe_compact!(::CompactBatch, ::AbstractState, ::MILP, ::Algorithm, prog, must_terminate) = must_terminate
-function maybe_compact!(::CompactBatch, state::AbstractState, milp::MILP, algo::Algorithm, prog, must_terminate::Bool)
+function maybe_compact!(compaction::CompactBatch, state::AbstractState, milp::MILP, algo::Algorithm, prog, must_terminate::Bool)
     (must_terminate || within_compile()) && return must_terminate
-    return compact_and_finish!(state, state.stats.active, milp, algo, prog)
+    return compact_and_finish!(compaction, state, state.stats.active, milp, algo, prog)
 end
 
 # without batching, there is nothing to compact
-compact_and_finish!(::AbstractState, ::Nothing, ::MILP, ::Algorithm, prog) = false
-function compact_and_finish!(state::AbstractState, active::AbstractVector, milp::MILP, algo::Algorithm, prog)
+compact_and_finish!(::CompactBatch, ::AbstractState, ::Nothing, ::MILP, ::Algorithm, prog) = false
+function compact_and_finish!(compaction::CompactBatch, state::AbstractState, active::AbstractVector, milp::MILP, algo::Algorithm, prog)
+    (; min_batch, max_active_fraction) = compaction
     nb = length(active)
-    idx = findall(Array(active))
+    idx = findall(active)
     nactive = length(idx)
-    (nb >= COMPACTION_MIN_BATCH && 2 * nactive <= nb && nactive > 0) || return false
+    (nb >= min_batch && nactive <= max_active_fraction * nb && nactive > 0) || return false
     sub = columns(state, idx)
     sub_milp = columns(milp, idx)
     must_terminate = false

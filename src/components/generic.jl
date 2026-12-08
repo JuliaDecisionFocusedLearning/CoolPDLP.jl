@@ -14,14 +14,18 @@ Keep every instance of a batch in the products until the whole batch stops.
 struct NoCompaction <: BatchCompaction end
 
 """
-    CompactBatch()
+    CompactBatch(; min_batch = 4, max_active_fraction = 0.5)
 
-Once at least half of a batch of at least [`COMPACTION_MIN_BATCH`](@ref) instances has
-terminated, solve the instances still running as a smaller batch (see [`maybe_compact!`](@ref)),
-so that the frozen instances stop paying for their columns of the products. A compiled Reactant
-solve never compacts.
+Once at most `max_active_fraction` of a batch of at least `min_batch` instances is still running,
+solve those instances as a smaller batch (see [`maybe_compact!`](@ref)), so that the terminated
+instances stop paying for their columns of the products. A compiled Reactant solve never compacts.
 """
-struct CompactBatch <: BatchCompaction end
+Base.@kwdef struct CompactBatch <: BatchCompaction
+    "smallest batch that is compacted"
+    min_batch::Int = 4
+    "largest fraction of the batch still running for which it is compacted"
+    max_active_fraction::Float64 = 0.5
+end
 
 """
     GenericParameters

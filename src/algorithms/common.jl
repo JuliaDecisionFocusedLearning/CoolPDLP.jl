@@ -129,8 +129,8 @@ checks cost two KKT passes each, which do not count towards `max_kkt_passes`.
 The preconditioning stages and the bound and objective rescaling are described on the math page
 of the documentation.
 
-With `batch_compaction = CompactBatch()`, a batch of at least four instances solves the instances
-still running as a smaller batch once at least half of it has terminated, so that the frozen
+With `batch_compaction = CompactBatch()`, a batch of at least four instances (by default) solves the
+instances still running as a smaller batch once at least half of it has terminated, so that the frozen
 instances stop paying for their columns of the products (see [`BatchCompaction`](@ref)).
 """
 function Algorithm{A}(

@@ -255,6 +255,18 @@ end
             algo0 = alg(; batch_compaction = NoCompaction())
             @test !CoolPDLP.maybe_compact!(state, milp, algo0, CoolPDLP.NoProgress(), false)
         end
+        # the thresholds are configurable
+        for (compaction, compacts) in (
+                (CompactBatch(; max_active_fraction = 0.75), true),
+                (CompactBatch(; min_batch = 100), false),
+            )
+            algo = PDLP(; termination_reltol = 1.0e-6, max_kkt_passes = 20_000, batch_compaction = compaction)
+            milp, sol = CoolPDLP.preprocess(batch, PrimalDualSolution(batch), algo)
+            state = initialize(milp, sol, algo; starting_time = 0.0)
+            state.stats.active[1:2] .= false
+            state.stats.instance_status_code[1:2] .= CoolPDLP.status_code(CoolPDLP.MOI.OPTIMAL)
+            @test CoolPDLP.maybe_compact!(state, milp, algo, CoolPDLP.NoProgress(), false) == compacts
+        end
     end
     # sizes cannot tell a batch of `m` or `n` instances from the shared data, so the copies must
     # not rely on them
