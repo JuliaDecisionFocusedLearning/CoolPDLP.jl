@@ -59,7 +59,7 @@ A product with it is an `NNlib.scatter` over the arcs and a product with its
 """
 struct Incidence{Vi, V}
     # TODO: `Reactant.Ops.scatter` takes an update function with `Int64` indices only; with
-    # another way to emit `stablehlo.scatter`, these could be `Int32`
+    # https://github.com/EnzymeAD/Reactant.jl/pull/3923, these could be `Int32`
     tail::Vi
     head::Vi
     # TODO: one entry per node, read by both products. A problem type that supplies its own
