@@ -187,10 +187,10 @@ end
 # each check, so a binding time limit would stop the two runs after different numbers of
 # iterations and make them incomparable. The KKT pass budget bounds the runtime instead.
 configs = [
-    (:PDHG, Float32, 1.0f-2, 1000, 1.0e-3),
-    (:PDLP, Float32, 1.0f-2, 1000, 1.0e-3),
-    (:PDHG, Float64, 1.0e-4, 2000, 1.0e-8),
-    (:PDLP, Float64, 1.0e-4, 2000, 1.0e-8),
+    (PDHG, Float32, 1.0f-2, 1000, 1.0e-3),
+    (PDLP, Float32, 1.0f-2, 1000, 1.0e-3),
+    (PDHG, Float64, 1.0e-4, 2000, 1.0e-8),
+    (PDLP, Float64, 1.0e-4, 2000, 1.0e-8),
 ]
 
 @testset verbose = true "$A in $T" for (A, T, termination_reltol, max_kkt_passes, rtol) in configs
@@ -256,7 +256,7 @@ sol_batch = PrimalDualSolution(milp_batch)
 end
 
 # the custom sparse formats go through the extension's `mul!` overlay rather than a dense product
-@testset verbose = true "$A with $M" for A in (:PDHG, :PDLP),
+@testset verbose = true "$A with $M" for A in (PDHG, PDLP),
         M in (GPUSparseMatrixCSR, GPUSparseMatrixELL, GPUSparseMatrixCOO)
 
     algo = CoolPDLP.Algorithm{A}(
@@ -315,9 +315,10 @@ LinearAlgebra.mul!(c, op::OpaqueOperator, b) = mul!(c, op.A, b)
     # preprocessing and initialization need actual matrices, but the solve itself does not
     milp_copy, sol_copy = preprocess(milp0, sol0, algo)
     state_copy = initialize(milp_copy, sol_copy, algo; starting_time = time())
-    (; c, c0, lv, uv, A, At, lc, uc, D1, D2, int_var) = milp_copy
+    (; c, c0, lv, uv, A, At, lc, uc, D1, D2, bound_scale, obj_scale, int_var) = milp_copy
     milp_opaque = MILP(;
-        c, c0, lv, uv, A = OpaqueOperator(A), At = OpaqueOperator(At), lc, uc, D1, D2, int_var
+        c, c0, lv, uv, A = OpaqueOperator(A), At = OpaqueOperator(At), lc, uc, D1, D2,
+        bound_scale, obj_scale, int_var,
     )
     milp_r = to_rarray(milp_opaque; track_numbers = true)
     state_r = to_rarray(state_copy; track_numbers = true)

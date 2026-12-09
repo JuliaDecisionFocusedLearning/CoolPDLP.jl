@@ -1,14 +1,13 @@
 """
     PDLP(args...; kwargs...)
 
-Shortcut for [`Algorithm{:PDLP}`](@ref).
-
-Unlike `Algorithm{:PDLP}`, it defaults to `curtis_reid_iter = 20`, as in HPR-LP.
+Shortcut for [`Algorithm{PDLP}`](@ref).
 """
-function PDLP(args...; kwargs...)
-    return Algorithm{:PDLP}(
+abstract type PDLP <: AbstractAlgorithmKind end
+
+function (::Type{PDLP})(args...; kwargs...)
+    return Algorithm{PDLP}(
         args...;
-        curtis_reid_iter = 20,
         kwargs...
     )
 end
@@ -70,7 +69,7 @@ end
 function initialize(
         milp::MILP{T},
         sol::PrimalDualSolution{T, V},
-        algo::Algorithm{:PDLP};
+        algo::Algorithm{PDLP};
         starting_time::Float64
     ) where {T, V}
     sol_last = zero(sol)
@@ -78,23 +77,18 @@ function initialize(
     sol_avg_last = zero(sol)
     sol_restart = copy(sol)
     η = batched_expand(sol.x, fixed_stepsize(milp, algo.step_size))
-    # after bound and objective rescaling both norms are below one, and cuPDLPx starts from ω = 1
-    rescaled = algo.preconditioning.bound_objective_rescaling
-    ω_init = rescaled ? one(T) : primal_weight_init(milp, algo.step_size)
-    ω = batched_expand(sol.x, ω_init)
+    ω = batched_expand(sol.x, primal_weight_init(milp, algo.step_size))
     step_sizes = StepSizes(; η, ω)
     scratch = Scratch(sol)
     iteration = IterationCounter(0, 0, 0)
     restart_stats = RestartStats(sol)
     # The error history is seeded with the starting point, and `restart_check!` reads the errors
     # of the restart point without recomputing them, so both must be filled already.
-    err = KKTErrors(sol)
-    kkt_errors!(err, scratch, sol, milp, L2Norm())  # TODO: count this KKT pass
     # Restarts stay in L2 whatever `termination_norm` is: PDLP's decay factors in
     # `should_restart` assume it, and the stopping test alone must not change the iterates.
-    restart_stats.err_restart = copy(err)
-    (; termination_norm) = algo.generic
-    termination_norm isa L2Norm || kkt_errors!(err, scratch, sol, milp, termination_norm)
+    err_restart = kkt_errors!(KKTErrors(sol), scratch, sol, milp, L2Norm())  # TODO: count this KKT pass
+    restart_stats.err_restart = err_restart
+    err = kkt_errors!(KKTErrors(sol), scratch, sol, milp, algo.generic.termination_norm)
     stats = ConvergenceStats(err; starting_time)
     state = PDLPState(;
         sol, sol_last, sol_avg, sol_avg_last, sol_restart,
@@ -106,7 +100,7 @@ end
 function solve!(
         state::PDLPState,
         milp::MILP,
-        algo::Algorithm{:PDLP}
+        algo::Algorithm{PDLP}
     )
     prog = init_progress("PDLP iterations:", algo.generic.show_progress)
     must_terminate = false
@@ -179,7 +173,7 @@ is guarded by.
 function restart_check!(
         state::PDLPState,
         milp::MILP,
-        algo::Algorithm{:PDLP}
+        algo::Algorithm{PDLP}
     )
     (;
         sol, sol_last, sol_avg, sol_avg_last,
@@ -230,7 +224,7 @@ end
 
 Restart the PDLP iterations from the candidate selected by [`restart_check!`](@ref).
 """
-function restart!(state::PDLPState{T}, algo::Algorithm{:PDLP}) where {T}
+function restart!(state::PDLPState{T}, algo::Algorithm{PDLP}) where {T}
     (;
         sol, sol_avg, sol_restart,
         step_sizes, iteration, scratch, restart_stats,

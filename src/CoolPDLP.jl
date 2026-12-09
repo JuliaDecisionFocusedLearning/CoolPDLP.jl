@@ -69,7 +69,8 @@ export PrimalDualSolution
 export preprocess, initialize, solve, solve!
 export PDHG, PDLP
 export TerminationNorm, L2Norm, LInfNorm
-@public Algorithm
+@public Algorithm, AbstractAlgorithmKind, specific_parameters, NoParameters
+@public NoRescaling, BoundObjectiveRescaling
 @public KKTErrors, relative
 @public termination_status
 export is_feasible, objective_value

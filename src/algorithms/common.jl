@@ -1,18 +1,28 @@
 """
-    Algorithm
+    AbstractAlgorithmKind
+
+Supertype of the tags `A` in [`Algorithm{A}`](@ref), one per algorithm.
+
+A new algorithm is an abstract subtype `A` of `AbstractAlgorithmKind`, which may add a method to [`specific_parameters`](@ref). Solving with it requires methods of `initialize` and `solve!` for `Algorithm{A}`, returning and updating a subtype of `AbstractState` with methods of `instance` and `nbinstances`.
+"""
+abstract type AbstractAlgorithmKind end
+
+"""
+    Algorithm{A <: AbstractAlgorithmKind}
 
 # Fields
 
 $(TYPEDFIELDS)
 """
 struct Algorithm{
-        A,
+        A <: AbstractAlgorithmKind,
         C <: ConversionParameters,
         P <: PreconditioningParameters,
         S <: StepSizeParameters,
         R <: RestartParameters,
         G <: GenericParameters,
         T <: TerminationParameters,
+        X,
     }
     conversion::C
     preconditioning::P
@@ -20,6 +30,8 @@ struct Algorithm{
     restart::R
     generic::G
     termination::T
+    "parameters that only algorithm `A` reads, built by [`specific_parameters`](@ref)"
+    specific::X
 
     function Algorithm{A}(
             conversion::C,
@@ -28,20 +40,38 @@ struct Algorithm{
             restart::R,
             generic::G,
             termination::T,
-        ) where {A, C, P, S, R, G, T}
-        return new{A, C, P, S, R, G, T}(
+            specific::X,
+        ) where {A <: AbstractAlgorithmKind, C, P, S, R, G, T, X}
+        return new{A, C, P, S, R, G, T, X}(
             conversion,
             preconditioning,
             step_size,
             restart,
             generic,
             termination,
+            specific,
         )
     end
 end
 
 """
-    Algorithm{:ALGNAME}(
+    NoParameters
+
+Placeholder for the specific parameters of an algorithm that has none.
+"""
+struct NoParameters end
+
+"""
+    specific_parameters(::Type{A}, ::Type{T}; kwargs...)
+
+Build the parameters that only algorithm `A` reads, in float type `T`, from the keyword arguments of [`Algorithm`](@ref) that the common parameters do not take.
+
+Algorithms without such parameters fall back on [`NoParameters`](@ref) and reject any extra keyword argument.
+"""
+specific_parameters(::Type{<:AbstractAlgorithmKind}, ::Type) = NoParameters()
+
+"""
+    Algorithm{A}(
         # conversion
         _T::Type{T} = Float64,
         ::Type{Ti} = Int,
@@ -50,9 +80,8 @@ end
         # preconditioning
         chambolle_pock_alpha = 1.0,
         ruiz_iter = 10,
-        geometric_mean_iter = 0,
-        curtis_reid_iter = 0,
-        bound_objective_rescaling = false,
+        curtis_reid_iter = 20,
+        bound_objective_rescaling = BoundObjectiveRescaling(),
         # step sizes
         invnorm_scaling = 0.9,
         primal_weight_damping = 0.5,
@@ -74,15 +103,17 @@ end
         termination_norm = L2Norm(),
         max_kkt_passes = 10^5,
         time_limit = Inf,
+        # specific to algorithm `A`, see `specific_parameters`
+        kwargs...
     )
 
 Constructor for algorithm configs.
 
 The algorithm stops when, for every instance, the KKT errors meet
-`error ≤ termination_abstol + termination_reltol * scale` (see
+`error ≤ termination_abstol + termination_reltol * norm` (see
 [`termination_margin!!`](@ref)), with the residuals measured in the norm `termination_norm`
 (a [`TerminationNorm`](@ref)). The default `termination_abstol = termination_reltol`
-is the purely relative criterion `error / (1 + scale) ≤ termination_reltol`.
+is the purely relative criterion `error / (1 + norm) ≤ termination_reltol`.
 
 The preconditioning stages and the bound and objective rescaling are described on the math page
 of the documentation.
@@ -96,9 +127,8 @@ function Algorithm{A}(
         # preconditioning
         chambolle_pock_alpha = 1.0,
         ruiz_iter = 10,
-        geometric_mean_iter = 0,
-        curtis_reid_iter = 0,
-        bound_objective_rescaling = false,
+        curtis_reid_iter = 20,
+        bound_objective_rescaling = BoundObjectiveRescaling(),
         # step sizes
         invnorm_scaling = 0.9,
         primal_weight_damping = 0.5,
@@ -120,7 +150,8 @@ function Algorithm{A}(
         termination_norm = L2Norm(),
         max_kkt_passes = 10^5,
         time_limit = Inf,
-    ) where {A, T, Ti, M, B}
+        kwargs...
+    ) where {A <: AbstractAlgorithmKind, T, Ti, M, B}
 
     conversion = ConversionParameters(
         T, Ti, M; backend,
@@ -128,7 +159,6 @@ function Algorithm{A}(
     preconditioning = PreconditioningParameters(;
         chambolle_pock_alpha = _T(chambolle_pock_alpha),
         ruiz_iter,
-        geometric_mean_iter,
         curtis_reid_iter,
         bound_objective_rescaling,
     )
@@ -158,27 +188,31 @@ function Algorithm{A}(
         max_kkt_passes,
     )
 
+    specific = specific_parameters(A, _T; kwargs...)
+
     return Algorithm{A}(
         conversion,
         preconditioning,
         step_size,
         restart,
         generic,
-        termination
+        termination,
+        specific,
     )
 end
 
 function Base.show(io::IO, algo::Algorithm{A}) where {A}
-    (; conversion, preconditioning, step_size, restart, generic, termination) = algo
+    (; conversion, preconditioning, step_size, restart, generic, termination, specific) = algo
     return print(
         io, """
-        $A algorithm:
+        $(nameof(A)) algorithm:
         - $conversion
         - $preconditioning
         - $step_size
         - $restart
         - $generic
-        - $termination"""
+        - $termination
+        - $specific"""
     )
 end
 
@@ -216,7 +250,7 @@ Apply preconditioning, type conversion and device transfer to `milp_init` and `s
 
 Return a tuple `(milp, sol)`.
 """
-@stable default_union_limit = 2 function preprocess(
+function preprocess(
         milp_init_cpu::MILP,
         sol_init_cpu::PrimalDualSolution,
         algo::Algorithm,
@@ -225,12 +259,9 @@ Return a tuple `(milp, sol)`.
     prec = pdlp_preconditioner(milp_init_cpu, algo.preconditioning)
     milp_cpu = precondition(milp_init_cpu, prec)
     sol_cpu = precondition(sol_init_cpu, prec)
-    # per-instance factors turn shared variable bounds into batched ones, hence a small union
-    if algo.preconditioning.bound_objective_rescaling
-        β, γ = bound_objective_factors(milp_cpu)
-        milp_cpu = rescale_bounds_objective(milp_cpu, β, γ)
-        sol_cpu = rescale_bounds_objective(sol_cpu, β, γ)
-    end
+    milp_cpu, sol_cpu = rescale_bounds_objective(
+        milp_cpu, sol_cpu, algo.preconditioning.bound_objective_rescaling
+    )
 
     # moving to GPU
     milp = perform_conversion(milp_cpu, algo.conversion)
@@ -266,7 +297,7 @@ function solve(
     if !trivial_solve
         solve!(state, milp, algo)
     end
-    return get_solution(state, milp), state.stats
+    return get_solution(state, milp, algo), state.stats
 end
 
 function try_solve_noconstraints!(state::AbstractState, milp::MILP, algo::Algorithm)
@@ -370,8 +401,8 @@ Close the progress bar built by [`init_progress`](@ref), unless it was skipped.
 finish_progress!(prog) = finish!(prog)
 finish_progress!(::NoProgress) = nothing
 
-function get_solution(state::AbstractState, milp::MILP)
-    (; bound_scale, obj_scale) = milp
-    sol = rescale_bounds_objective(state.sol, inv.(bound_scale), inv.(obj_scale))
+function get_solution(state::AbstractState, milp::MILP, algo::Algorithm)
+    rescaling = algo.preconditioning.bound_objective_rescaling
+    sol = unrescale_bounds_objective(state.sol, milp, rescaling)
     return unprecondition(sol, Preconditioner(milp))
 end
