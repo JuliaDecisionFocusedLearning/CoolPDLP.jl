@@ -1,6 +1,9 @@
 # A min-cost-flow LP solved by a Reactant-compiled `solve!` whose constraint operands store
 # no matrix: the products with the node × arc incidence matrix are a scatter and a gather
 # over the arcs. The reference is the plain Julia solve with a `SparseMatrixCSC`.
+#
+# This approach follows NetPDHG, as proposed by Gualandi in
+# https://coral.ise.lehigh.edu/flow-challenge-2-0/files/2026/11/abs-gual.pdf
 
 using CoolPDLP
 using CoolPDLP: termination_status
