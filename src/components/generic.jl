@@ -8,7 +8,9 @@ Reactant, they are compile-time constants: see the Reactant section of the READM
 
 $(TYPEDFIELDS)
 """
-@kwdef struct GenericParameters{I <: Number, B, F <: Number, N <: TerminationNorm, R <: BoundMultiplier}
+@kwdef struct GenericParameters{
+        I <: Number, B, F <: Number, N <: TerminationNorm, R <: BoundMultiplier, K,
+    }
     "whether to show a progress bar"
     show_progress::B
     "frequency of restart or termination checks"
@@ -21,9 +23,11 @@ $(TYPEDFIELDS)
     termination_norm::N
     "multiplier rule of the termination check, see [`BoundMultiplier`](@ref)"
     bound_multiplier::R
+    "float type of the KKT errors"
+    kkt_type::Type{K}
 end
 
 function Base.show(io::IO, params::GenericParameters)
-    (; show_progress, check_every, record_error_history, time_limit, termination_norm, bound_multiplier) = params
-    return print(io, "GenericParameters: show_progress=$show_progress, check_every=$check_every, record_error_history=$record_error_history, time_limit=$time_limit, termination_norm=$termination_norm, bound_multiplier=$bound_multiplier")
+    (; show_progress, check_every, record_error_history, time_limit, termination_norm, bound_multiplier, kkt_type) = params
+    return print(io, "GenericParameters: show_progress=$show_progress, check_every=$check_every, record_error_history=$record_error_history, time_limit=$time_limit, termination_norm=$termination_norm, bound_multiplier=$bound_multiplier, kkt_type=$kkt_type")
 end

@@ -64,9 +64,10 @@ function initialize(
     η = batched_expand(sol.x, fixed_stepsize(milp, algo.step_size))
     ω = batched_expand(sol.x, one(T))
     step_sizes = StepSizes(; η, ω)
-    scratch = Scratch(sol)
+    K = algo.generic.kkt_type
+    scratch = Scratch(K, sol)
     # the error history is seeded with the starting point, so its errors must be filled already
-    err = KKTErrors(sol)
+    err = KKTErrors(K, sol)
     kkt_errors!(err, scratch, sol, milp, termination_rule(algo)...)
     stats = ConvergenceStats(err; ray = zero(sol), starting_time, extra_products = 2)
     infeas = InfeasibilityWorkspace(sol)

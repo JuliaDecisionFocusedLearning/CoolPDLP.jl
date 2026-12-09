@@ -207,10 +207,11 @@ function initialize(
     ω = batched_expand(sol.x, ω_init)
     η = batched_expand(sol.x, fixed_stepsize(milp, algo.step_size))
     step_sizes = StepSizes(; η, ω)
-    scratch = Scratch(sol)
+    K = algo.generic.kkt_type
+    scratch = Scratch(K, sol)
     halpern = HalpernStats(sol, ω)
     # the error history is seeded with the starting point, so its errors must be filled already
-    err = KKTErrors(sol)
+    err = KKTErrors(K, sol)
     kkt_errors!(err, scratch, sol, milp, termination_rule(algo)...)
     # the initial KKT errors cost one product by `A` and one by `Aᵀ`
     stats = ConvergenceStats(

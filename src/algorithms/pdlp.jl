@@ -87,12 +87,13 @@ function initialize(
     η = batched_expand(sol.x, fixed_stepsize(milp, algo.step_size))
     ω = batched_expand(sol.x, primal_weight_init(milp, algo.step_size))
     step_sizes = StepSizes(; η, ω)
-    scratch = Scratch(sol)
+    K = algo.generic.kkt_type
+    scratch = Scratch(K, sol)
     iteration = IterationCounter(0, 0, 0)
-    restart_stats = RestartStats(sol)
+    restart_stats = RestartStats(K, sol)
     # The error history is seeded with the starting point, and `restart_check!` reads the errors
     # of the restart point without recomputing them, so both must be filled already.
-    err = KKTErrors(sol)
+    err = KKTErrors(K, sol)
     kkt_errors!(err, scratch, sol, milp, L2Norm(), FiniteBounds())
     # Restarts stay in L2 with finite-bound multipliers whatever the termination settings are: PDLP's decay factors in
     # `should_restart` assume it, and the stopping test alone must not change the iterates.

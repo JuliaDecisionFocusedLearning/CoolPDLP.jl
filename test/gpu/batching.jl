@@ -6,21 +6,22 @@ using Random
 using Test
 
 """
-    test_batching(matrix_type, backend, T=Float64; nbatch=3)
+    test_batching(matrix_type, backend, T=Float64; nbatch=3, kkt_type=T)
 
 Check that a batch of problems living on `backend` behaves like the same problems handled one at a time.
 
-Solving happens in the float type `T`, which a backend like Metal restricts to `Float32`.
+Solving happens in the float type `T`, which a backend like Metal restricts to `Float32`, with
+KKT errors in `kkt_type`.
 """
 function test_batching(
-        matrix_type, backend, ::Type{T} = Float64; nbatch = 3
+        matrix_type, backend, ::Type{T} = Float64; nbatch = 3, kkt_type = T
     ) where {T <: AbstractFloat}
     rng = Xoshiro(0)
     milps, milp_batch = random_milp_batch(rng, 20, 30, 0.4, nbatch)
     # this might be too strict for Float32, but we can always relax it
     iterate_rtol = 1.0e-6
 
-    algo = PDHG(T, Int, matrix_type; backend)
+    algo = PDHG(T, Int, matrix_type; backend, kkt_type)
     # the preconditioner only depends on `A`, so the batch and the single problems share it
     to_device(milp) = preprocess(milp, PrimalDualSolution(milp), algo)
     milp_dev, sol_dev = to_device(milp_batch)
@@ -40,13 +41,17 @@ function test_batching(
     end
 
     @testset "KKT errors per instance" begin
-        err_batch = kkt_errors!(KKTErrors(sol_dev), Scratch(sol_dev), sol_dev, milp_dev, L2Norm())
+        err_batch = kkt_errors!(
+            KKTErrors(kkt_type, sol_dev), Scratch(kkt_type, sol_dev), sol_dev, milp_dev, L2Norm()
+        )
+        @test err_batch.primal isa AbstractVector{kkt_type}
         @test length(err_batch.primal) == nbatch
         rel_batch = Array(relative(err_batch))
         for i in 1:nbatch
             milp_single, sol_single = singles[i]
             err = kkt_errors!(
-                KKTErrors(sol_single), Scratch(sol_single), sol_single, milp_single, L2Norm()
+                KKTErrors(kkt_type, sol_single), Scratch(kkt_type, sol_single), sol_single,
+                milp_single, L2Norm()
             )
             @test Array(err_batch.primal)[i] ≈ err.primal
             @test Array(err_batch.dual)[i] ≈ err.dual
@@ -88,7 +93,7 @@ function test_batching(
     )
     @testset "Identical batch matches single solve" begin
         @testset "$alg" for alg in (PDHG, PDLP)
-            algo_solve = alg(T, Int, matrix_type; backend, max_kkt_passes = 200)
+            algo_solve = alg(T, Int, matrix_type; backend, kkt_type, max_kkt_passes = 200)
             sol, stats = solve(milp_id, algo_solve)
             sol_single, stats_single = solve(milps[1], algo_solve)
             @test termination_status(stats) == termination_status(stats_single)

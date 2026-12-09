@@ -319,3 +319,25 @@ end
         @test err.dual <= 1.0e-4 * err.dual_scale
     end
 end
+
+@testset "Float type of the KKT errors" begin
+    @test PDLP(Float32).generic.kkt_type === Float32
+    @test_throws "`kkt_type` must be a concrete real type, got AbstractFloat" PDLP(Float32; kkt_type = AbstractFloat)
+    @test_throws "`kkt_type = Float32` cannot represent every value of the iterates' type Float64" PDLP(; kkt_type = Float32)
+
+    milp = MILP(read_instance(Netlib, "afiro")[1])
+    @testset "$alg" for alg in (PDLP, HPDLP)
+        algo = alg(Float32; kkt_type = Float64)
+        sol, stats = solve(milp, algo)
+        @test termination_status(stats) == MOI.OPTIMAL
+        @test sol.x isa Vector{Float32}
+        @test stats.err isa CoolPDLP.KKTErrors{Float64}
+        # the errors of the returned solution, evaluated in `Float64` on the original problem
+        sol64 = CoolPDLP.set_eltype(Float64, sol)
+        err64 = CoolPDLP.kkt_errors!(
+            CoolPDLP.KKTErrors(sol64), CoolPDLP.Scratch(sol64), sol64, milp,
+            CoolPDLP.termination_rule(algo)...
+        )
+        @test stats.err ≈ err64 rtol = 1.0e-2
+    end
+end
