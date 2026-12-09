@@ -261,17 +261,50 @@ Every quantity is that of the original problem, whatever the preconditioning.
 Restarts always compare errors in the $\ell_2$ norm.
 ## Infeasibility detection
 
-When a problem is infeasible, the iterates diverge, and their differences converge to a direction whose primal or dual part certifies it ([Applegate et al.](https://arxiv.org/abs/2102.04592)).
-At every termination check, two candidate directions (for PDLP, the last step and the displacement since the last restart; for PDHG, the last step and the iterate itself) are first projected onto the sign conditions of a ray, then tested on the original problem:
+When a problem is primal or dual infeasible, PDHG has no fixed point and its iterates $z^k = (x^k, y^k)$ diverge.
+Applegate et al. show that the differences $z^{k+1} - z^k$ then converge to a vector $v$ whose primal or dual part certifies infeasibility, and so do the normalized iterates $z^k / k$ and the normalized averages $\bar{z}^k / k$:
 
-- a dual ray $y$, with reduced cost $r = -A^\top y$, certifies primal infeasibility when $r$ only pairs with finite variable bounds and $p(y; \ell_c, u_c) + p(r; \ell_v, u_v) > 0$;
-- a primal ray $d$ certifies dual infeasibility when $d$ and $Ad$ lie in the recession cones of $[\ell_v, u_v]$ and $[\ell_c, u_c]$ and $c^\top d < 0$.
+> Applegate, David, Mateo Díaz, Haihao Lu, and Miles Lubin. "Infeasibility detection with primal-dual hybrid gradient for large-scale linear programming." *SIAM Journal on Optimization* 34.1 (2024): 459–484. [arXiv:2102.04592](https://arxiv.org/abs/2102.04592)
 
-The error of a ray is the norm of its violation of these cone conditions divided by its objective, which does not depend on its length, and a ray qualifies only if its objective is at least `infeasibility_tol` times the sum of the absolute values of its terms, which rules out rounding noise.
-An instance is `MOI.INFEASIBLE` (resp. `MOI.DUAL_INFEASIBLE`) once that error is at most `infeasibility_tol` (default $10^{-8}$), optimality taking precedence, then primal infeasibility.
+A ray is a direction, so its length does not matter: $z^k / k$ and $z^k - z^0$ give the same candidate, and so do $\bar{z}^k / k$ and $\bar{z}^k - z^0$.
+At every termination check, CoolPDLP tests two candidates, which only reuse iterates the algorithm already stores:
+
+- the difference of iterates $z^{k} - z^{k-1}$ (the last step), for both PDHG and PDLP;
+- the normalized iterate: $z^k$ itself for PDHG, which starts from $z^0$, and the displacement $z^k - z^{\text{restart}}$ since the last restart for PDLP, since a restart moves the iterate and the displacement since the start would mix several restart cycles.
+
+The normalized average is not tested, since the average is reset at every restart of PDLP.
+Each candidate is first projected onto the sign conditions of a ray below, then its error is measured on the original problem.
+
+### Certificates
+
+Write $p(y; \ell, u) = \ell^\top y^+ - u^\top y^-$ as above, which is the smallest value of $y^\top s$ over $\ell \le s \le u$ (and $-\infty$ if $y$ pairs with an infinite bound).
+
+**Primal infeasibility.** A dual ray $y$, with reduced cost $r = -A^\top y$, certifies that no $x$ satisfies $\ell_v \le x \le u_v$ and $\ell_c \le A x \le u_c$ when
+
+```math
+p(y; \ell_c, u_c) + p(r; \ell_v, u_v) > 0 .
+```
+
+Indeed, for such an $x$, $y^\top (A x) \ge p(y; \ell_c, u_c)$ and $r^\top x \ge p(r; \ell_v, u_v)$, and the two left-hand sides add up to $y^\top A x - y^\top A x = 0$, a contradiction.
+This is Farkas' lemma for the bounded form of the problem: either the problem is feasible, or such a $y$ exists.
+It is also an improving ray of the dual problem, since $(y, r)$ is dual feasible for the cost $c = 0$ with a positive dual objective, so the dual objective is unbounded along it.
+
+**Dual infeasibility.** A primal ray $d$ certifies that the dual problem is infeasible when
+
+```math
+d \in \operatorname{rec}[\ell_v, u_v], \qquad A d \in \operatorname{rec}[\ell_c, u_c], \qquad c^\top d < 0,
+```
+
+where $\operatorname{rec}[\ell, u] = \{d : d_i \ge 0 \text{ if } \ell_i > -\infty, \ d_i \le 0 \text{ if } u_i < \infty\}$ is the recession cone of a box.
+Then, from any feasible $x$, every $x + t d$ with $t \ge 0$ is feasible and its objective decreases without bound, and by Farkas' lemma the dual has no feasible point.
+
+### Errors
+
+The error of a candidate is the norm of its violation of these cone conditions, divided by its objective ($p(y; \ell_c, u_c) + p(r; \ell_v, u_v)$ or $-c^\top d$), which does not depend on its length.
+A candidate qualifies only if its objective is at least `infeasibility_tol` times the sum of the absolute values of its terms, which rules out rounding noise.
+An instance is `MOI.INFEASIBLE` (resp. `MOI.DUAL_INFEASIBLE`) once that error is at most `infeasibility_tol` (default $\sqrt{\epsilon}$, about $1.5 \cdot 10^{-8}$ in `Float64`), optimality taking precedence, then primal infeasibility.
 The certificates are returned in `stats.ray`, in the original space: `stats.ray.y` for primal infeasibility, `stats.ray.x` for dual infeasibility.
 
 Each check costs two more KKT passes (one product by $A$ and $A^\top$ per candidate), counted in `stats.ray_passes` rather than in `stats.kkt_passes`, so they do not count towards `max_kkt_passes`.
-With `infeasibility_tol = nothing`, the detection is removed at the type level: no buffers, no extra passes, and nothing to trace under Reactant.
+With `infeasibility_tol = nothing`, the checks are skipped and the rays stay zero.
 Crossed bounds ($\ell > u$) are reported as infeasible before the solve, without a certificate.
-

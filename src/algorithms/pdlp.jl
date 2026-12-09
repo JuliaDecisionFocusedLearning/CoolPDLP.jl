@@ -27,7 +27,7 @@ $(TYPEDFIELDS)
         It <: IterationCounter,
         RS <: RestartStats,
         CS <: ConvergenceStats,
-        IW <: Union{Nothing, InfeasibilityWorkspace},
+        IW <: InfeasibilityWorkspace,
     } <: AbstractState{T, V}
     "current solution"
     sol::PrimalDualSolution{T, V}
@@ -93,9 +93,8 @@ function initialize(
     err_restart = kkt_errors!(KKTErrors(sol), scratch, sol, milp, L2Norm())  # TODO: count this KKT pass
     restart_stats.err_restart = err_restart
     err = kkt_errors!(KKTErrors(sol), scratch, sol, milp, algo.generic.termination_norm)
-    tol = algo.termination.infeasibility_tol
-    stats = ConvergenceStats(err; ray = ray_buffer(sol, tol), starting_time)
-    infeas = InfeasibilityWorkspace(sol, tol)
+    stats = ConvergenceStats(err; ray = zero(sol), starting_time)
+    infeas = InfeasibilityWorkspace(sol)
     state = PDLPState(;
         sol, sol_last, sol_avg, sol_avg_last, sol_restart,
         step_sizes, scratch, iteration, restart_stats, stats, infeas

@@ -97,14 +97,14 @@ configs = [(SparseMatrixCSC, CPU()), (GPUSparseMatrixCSR, JLBackend())]
     @testset "Primal infeasible" for milp in (infeasible_lp, infeasible_bounds_lp)
         sol, stats = solve(milp, algo)
         @test termination_status(stats) == MOI.INFEASIBLE
-        @test stats.dual_ray_error <= 1.0e-8
+        @test stats.dual_ray_error <= sqrt(eps())
         check_dual_ray(Array(stats.ray.y), milp)
     end
 
     @testset "Dual infeasible" begin
         sol, stats = solve(unbounded_lp, algo)
         @test termination_status(stats) == MOI.DUAL_INFEASIBLE
-        @test stats.primal_ray_error <= 1.0e-8
+        @test stats.primal_ray_error <= sqrt(eps())
         check_primal_ray(Array(stats.ray.x), unbounded_lp)
     end
 
@@ -207,23 +207,16 @@ end
         @test stats.kkt_passes == 100
         @test stats.ray_passes == 2 * 10
 
-        # disabled, the detection costs nothing: the same KKT passes as without it, i.e. the
-        # first multiple of `check_every` past the budget, and no buffer
+        # disabled, the detection costs no KKT pass: the same passes as without it, i.e. the
+        # first multiple of `check_every` past the budget, and the rays stay zero
         algo = alg(; kwargs..., infeasibility_tol = nothing)
         @test isnothing(algo.termination.infeasibility_tol)
         _, stats = solve(milp, algo)
         @test stats.kkt_passes == 100
         @test stats.ray_passes == 0
-        @test isnothing(stats.ray)
+        @test iszero(stats.ray.x) && iszero(stats.ray.y)
         @test isinf(stats.primal_ray_error) && isinf(stats.dual_ray_error)
 
-        sol = PrimalDualSolution(milp)
-        state = initialize(milp, sol, algo; starting_time = time())
-        @test isnothing(state.infeas)
-        @test isnothing(state.stats.ray)
-        if state isa CoolPDLP.PDHGState
-            @test isnothing(state.sol_last)
-        end
     end
 end
 

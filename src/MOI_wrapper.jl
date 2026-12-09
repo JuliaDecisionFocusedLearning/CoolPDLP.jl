@@ -270,8 +270,8 @@ function MOI.optimize!(dest::Optimizer{T}, fcache::MOI.Utilities.UniversalFallba
         # the dual ray `y` and its reduced cost `-Aᵀy` certify primal infeasibility, the ray
         # objective (without the objective constant) is positive
         dest.x = fill(T(NaN), n)
-        # no ray at all when the bounds cross (or the detection is disabled)
-        y = isnothing(stats.ray) ? zeros(T, size(A, 1)) : Array(stats.ray.y)
+        # the ray is zero when the bounds cross (or the detection is disabled)
+        y = Array(stats.ray.y)
         scale = maximum(abs, y; init = zero(eltype(y)))
         dest.y = iszero(scale) ? y : y ./ scale
         dest.z = proj_multiplier.(-(milp.At * dest.y), lv, uv)
