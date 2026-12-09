@@ -206,3 +206,16 @@ end
     # the crossover point, a vertex, is returned
     @test Array(sol.x) ≈ [0, 1] || Array(sol.x) ≈ [1, 0]
 end
+
+"""Test double: a crossover parameter whose conversion is interrupted, as by a Ctrl-C."""
+struct InterruptingParam <: Real end
+Base.Float64(::InterruptingParam) = throw(InterruptException())
+
+@testset "a Ctrl-C during the crossover is not swallowed" begin
+    milp = toy_lp()
+    sol, _ = solve(milp, PDLP(; PDLP_OPTS...))
+    # the pushes read `gamma` when they fix the first nonbasic columns, after the lift
+    p = InterruptingParam()
+    cx = SpiralCrossover{InterruptingParam}(; eta = p, omega = p, delta = p, gamma = p)
+    @test_throws InterruptException crossover!(sol, milp, cx)
+end
