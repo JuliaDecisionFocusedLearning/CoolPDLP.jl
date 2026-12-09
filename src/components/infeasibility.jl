@@ -49,27 +49,15 @@ mutable struct InfeasibilityWorkspace{T <: Number, V <: AbstractVecOrMat{T}, B <
 end
 
 """
-    InfeasibilityWorkspace(sol, infeasibility_tol)
+    InfeasibilityWorkspace(sol)
 
-Allocate the buffers of the infeasibility detection, or return `nothing` when it is disabled
-(`infeasibility_tol === nothing`), so that a disabled detection allocates nothing.
+Allocate the buffers of the infeasibility detection, shaped like `sol`. They are allocated even
+when the detection is disabled, and then never updated.
 """
-function InfeasibilityWorkspace(sol::PrimalDualSolution{T}, ::Number) where {T}
+function InfeasibilityWorkspace(sol::PrimalDualSolution{T}) where {T}
     z() = batched_expand(sol.x, zero(T))
     return InfeasibilityWorkspace(zero(sol), zero(sol), z(), z(), z(), z(), z())
 end
-InfeasibilityWorkspace(::PrimalDualSolution, ::Nothing) = nothing
-
-"""
-    ray_buffer(sol, infeasibility_tol)
-
-Return a zero solution shaped like `sol` for the infeasibility detection, or `nothing` when it
-is disabled.
-"""
-ray_buffer(sol::PrimalDualSolution, ::Number) = zero(sol)
-ray_buffer(::PrimalDualSolution, ::Nothing) = nothing
-
-instance(::Nothing, ::Int) = nothing
 
 function instance(ws::InfeasibilityWorkspace, i::Int)
     return InfeasibilityWorkspace(
@@ -238,7 +226,7 @@ Look for infeasibility certificates among two candidate rays, each given as a `(
 
 Each candidate costs one multiplication by `A` and one by `Aᵀ`, i.e. one KKT pass. These two passes go to `stats.ray_passes`, not `stats.kkt_passes`:
 the detection does not eat into `max_kkt_passes`. Does nothing at all when the detection is
-disabled (`infeas === nothing`).
+disabled (`infeasibility_tol === nothing`), a choice made from the types.
 """
 function infeasibility_check!(
         stats::ConvergenceStats, infeas::InfeasibilityWorkspace, scratch::Scratch,
@@ -268,7 +256,7 @@ function infeasibility_check!(
 end
 
 function infeasibility_check!(
-        ::ConvergenceStats, ::Nothing, ::Scratch, ::Tuple, ::Tuple, ::MILP, ::Nothing, ::Any,
+        ::ConvergenceStats, ::InfeasibilityWorkspace, ::Scratch, ::Tuple, ::Tuple, ::MILP, ::Nothing, ::Any,
     )
     return nothing
 end
@@ -276,7 +264,7 @@ end
 """
     export_certificate!(stats, infeas, milp)
 
-Copy the rays of `infeas` into `stats.ray`, back in the original (unscaled) space. Does nothing
+Copy the rays of `infeas` into `stats.ray`, back in the original (unscaled) space. They stay zero
 when the detection is disabled.
 """
 function export_certificate!(stats::ConvergenceStats, infeas::InfeasibilityWorkspace, milp::MILP)
@@ -287,4 +275,3 @@ function export_certificate!(stats::ConvergenceStats, infeas::InfeasibilityWorks
     return nothing
 end
 
-export_certificate!(::ConvergenceStats, ::Nothing, ::MILP) = nothing

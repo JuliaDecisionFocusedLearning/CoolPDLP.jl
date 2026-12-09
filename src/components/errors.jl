@@ -133,11 +133,12 @@ end
 
 Fill `err` with the KKT errors of `sol`, one value per column of the batch.
 
-The residuals and the norms of the bounds and the objective are measured in the [`TerminationNorm`](@ref) `norm`.
 The [`BoundMultiplier`](@ref) `rule` splits the reduced cost into the multiplier of the variable bounds and the dual residual.
 
 The errors are those of the original problem, before preconditioning and bound and objective
 rescaling.
+
+The residuals and the norms of the bounds and the objective are measured in the [`TerminationNorm`](@ref) `norm`.
 """
 function kkt_errors!(
         err::KKTErrors,
