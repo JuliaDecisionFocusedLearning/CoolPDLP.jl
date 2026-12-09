@@ -122,6 +122,17 @@ the dual residual, which therefore also measures complementarity. This is strict
 struct ActiveBounds <: BoundMultiplier end
 
 """
+    GivenMultipliers(z)
+
+The multipliers of the variable bounds are `z` itself, which is only read: [`HPRLP`](@ref) uses
+the `z̄` of its splitting, so that the dual residual is `‖c - Aᵀy - z̄‖` and the dual objective
+uses `z̄`.
+"""
+struct GivenMultipliers{Z <: AbstractVecOrMat} <: BoundMultiplier
+    z::Z
+end
+
+"""
     colnorm!!(dest, x, norm::TerminationNorm)
 
 Compute the norm `norm` of `x`, or one norm per column if `x` is batched, into
