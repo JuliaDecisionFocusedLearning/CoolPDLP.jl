@@ -226,12 +226,12 @@ end
 """
     check_kkt_type(K, T)
 
-Throw an `ArgumentError` unless `K` is `T` or a concrete real type representing every value of `T`.
+Throw an `ArgumentError` unless `K` is `T` or a concrete float type representing every value of `T`.
 """
 function check_kkt_type(::Type{K}, ::Type{T}) where {K, T}
     K === T && return nothing
-    if !(K <: Real && isconcretetype(K))
-        throw(ArgumentError("`kkt_type` must be a concrete real type, got $K"))
+    if !(K <: AbstractFloat && isconcretetype(K))
+        throw(ArgumentError("`kkt_type` must be a concrete float type, got $K"))
     elseif promote_type(K, T) !== K
         throw(
             ArgumentError(

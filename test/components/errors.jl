@@ -101,8 +101,4 @@ end
     @test CoolPDLP.termination_margin!!(0.0f0, errors(Float32), params) <= 0
     @test errors(Float64).gap == 3.5
     @test CoolPDLP.termination_margin!!(0.0, errors(Float64), params) > 0
-
-    @test_throws "The KKT errors have type Float64 but the scratch space was allocated for Float32" CoolPDLP.kkt_errors!(
-        CoolPDLP.KKTErrors(Float64, sol), CoolPDLP.Scratch(sol), sol, milp, L2Norm()
-    )
 end

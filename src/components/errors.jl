@@ -160,13 +160,6 @@ function kkt_errors!(
     ) where {T}
     (; x, y) = sol
     (; c, c0, lv, uv, A, At, lc, uc, D1, D2) = milp
-    if eltype(scratch.e1) !== eltype(err.gap)
-        throw(
-            ArgumentError(
-                "The KKT errors have type $(eltype(err.gap)) but the scratch space was allocated for $(eltype(scratch.e1)): build it with `Scratch($(eltype(err.gap)), sol)`"
-            )
-        )
-    end
     # the rescaled problem has bounds `β b`, objective `γ c` and solution `(β x, γ y)`
     β, γ = milp.bound_scale, milp.obj_scale
     βr, γr = transpose(β), transpose(γ)

@@ -80,11 +80,6 @@ function colnorm!!(::K, v::AbstractVector) where {K <: Number}
     isempty(v) && return zero(K)
     return sqrt(sum(x -> abs2(convert(K, x)), v))
 end
-function colnorm!!(dest::AbstractVector{T}, m::AbstractMatrix{T}) where {T}
-    sum!(abs2, transpose(dest), m)
-    dest .= sqrt.(dest)
-    return dest
-end
 function colnorm!!(dest::AbstractVector{K}, m::AbstractMatrix) where {K}
     sum!(x -> abs2(convert(K, x)), transpose(dest), m)
     dest .= sqrt.(dest)
@@ -171,10 +166,6 @@ function colsum!!(::K, v::AbstractVector) where {K <: Number}
     # `sum` is pairwise only without `init`, and then needs a first entry
     isempty(v) && return zero(K)
     return sum(x -> convert(K, x), v)
-end
-function colsum!!(dest::AbstractVector{T}, m::AbstractMatrix{T}) where {T}
-    sum!(transpose(dest), m)
-    return dest
 end
 function colsum!!(dest::AbstractVector{K}, m::AbstractMatrix) where {K}
     sum!(x -> convert(K, x), transpose(dest), m)

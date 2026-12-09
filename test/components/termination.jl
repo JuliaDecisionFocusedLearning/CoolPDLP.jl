@@ -322,7 +322,8 @@ end
 
 @testset "Float type of the KKT errors" begin
     @test PDLP(Float32).generic.kkt_type === Float32
-    @test_throws "`kkt_type` must be a concrete real type, got AbstractFloat" PDLP(Float32; kkt_type = AbstractFloat)
+    @test_throws "`kkt_type` must be a concrete float type, got AbstractFloat" PDLP(Float32; kkt_type = AbstractFloat)
+    @test_throws "`kkt_type` must be a concrete float type, got Int64" PDLP(Float32; kkt_type = Int)
     @test_throws "`kkt_type = Float32` cannot represent every value of the iterates' type Float64" PDLP(; kkt_type = Float32)
 
     milp = MILP(read_instance(Netlib, "afiro")[1])
