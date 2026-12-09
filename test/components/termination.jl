@@ -276,7 +276,7 @@ end
     # min x  s.t.  x = 1, w = 1e4, 0 ≤ x ≤ 2, 0 ≤ w ≤ 2e4: optimum 1 at x = 1, y = (1, 0)
     I2 = sparse([1.0 0.0; 0.0 1.0])
     milp = MILP(; c = [1.0, 0.0], lv = [0.0, 0.0], uv = [2.0, 2.0e4], A = I2, lc = [1.0, 1.0e4], uc = [1.0, 1.0e4])
-    params = CoolPDLP.TerminationParameters(; termination_reltol = 1.0e-4, max_kkt_passes = 10)
+    params = CoolPDLP.TerminationParameters(; termination_reltol = 1.0e-4, termination_abstol = 1.0e-4, max_kkt_passes = 10, infeasibility_tol = nothing)
     kkt(sol, rule...) = CoolPDLP.kkt_errors!(CoolPDLP.KKTErrors(sol), CoolPDLP.Scratch(sol), sol, milp, rule...)
     margin(err) = CoolPDLP.termination_margin!!(0.0, err, params)
 
