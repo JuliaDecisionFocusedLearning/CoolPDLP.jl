@@ -75,6 +75,7 @@ export PDHG, PDLP, HPDLP, HPRLP, HSDPDLP
 export TerminationNorm, L2Norm, LInfNorm
 export BoundMultiplier, FiniteBounds, ActiveBounds
 @public Algorithm, AbstractAlgorithmKind, specific_parameters, NoParameters
+@public NoRescaling, BoundObjectiveRescaling
 @public KKTErrors, relative, matrix_products
 @public termination_status
 export is_feasible, objective_value

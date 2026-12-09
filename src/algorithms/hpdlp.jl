@@ -34,6 +34,7 @@ function (::Type{HPDLP})(args...; kwargs...)
         check_every = 200,
         curtis_reid_iter = 20,
         bound_multiplier = ActiveBounds(),
+        bound_objective_rescaling = NoRescaling(),
         kwargs...
     )
 end
@@ -154,7 +155,7 @@ $(TYPEDFIELDS)
         Sc <: Scratch,
         HS <: HalpernStats,
         CS <: ConvergenceStats,
-        IW <: Union{Nothing, InfeasibilityWorkspace},
+        IW <: InfeasibilityWorkspace,
     } <: AbstractState{T, V}
     "PDHG image `T(z)` of the Halpern iterate before the last step, which is the reported solution"
     sol::PrimalDualSolution{T, V}
@@ -198,7 +199,7 @@ function initialize(
     z = copy(sol)
     z_anchor = copy(sol)
     # after bound and objective rescaling, both norms are below one, so start from ω = 1
-    ω_init = if algo.preconditioning.bound_objective_rescaling
+    ω_init = if algo.preconditioning.bound_objective_rescaling isa BoundObjectiveRescaling
         one(T)
     else
         primal_weight_init(milp, algo.step_size)
@@ -211,13 +212,12 @@ function initialize(
     # the error history is seeded with the starting point, so its errors must be filled already
     err = KKTErrors(sol)
     kkt_errors!(err, scratch, sol, milp, termination_rule(algo)...)
-    tol = algo.termination.infeasibility_tol
     # the initial KKT errors cost one product by `A` and one by `Aᵀ`
     stats = ConvergenceStats(
-        err; ray = ray_buffer(sol, tol), starting_time,
+        err; ray = zero(sol), starting_time,
         extra_products = 2,
     )
-    infeas = InfeasibilityWorkspace(sol, tol)
+    infeas = InfeasibilityWorkspace(sol)
     return HPDLPState(; sol, z, z_anchor, step_sizes, scratch, halpern, stats, infeas)
 end
 

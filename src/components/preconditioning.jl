@@ -163,51 +163,18 @@ end
 """
     SCALING_FACTOR_BOUNDS
 
-Range `(lo, hi)` to which the geometric-mean and Curtis-Reid factors are clamped, as in cuPDLPx.
+Range `(lo, hi)` to which the Curtis-Reid factors are clamped.
 """
 const SCALING_FACTOR_BOUNDS = (1.0e-20, 1.0e20)
-
-"""
-    geometric_mean_preconditioner(cons; iterations)
-
-Geometric-mean scaling (Tomlin, 1975): alternately divide every row and then every column by
-`sqrt(min * max)` of the absolute values of its nonzeros, `iterations` times.
-"""
-function geometric_mean_preconditioner(cons::ConstraintMatrix{T}; iterations::Integer) where {T}
-    m, n = size(cons.A)
-    prec = identity_preconditioner(cons)
-    for _ in 1:iterations
-        d1 = geometric_mean_factors(cons.At)
-        prec_rows = Preconditioner(Diagonal(d1), Diagonal(ones(T, n)))
-        cons = precondition(cons, prec_rows)
-        d2 = geometric_mean_factors(cons.A)
-        prec_cols = Preconditioner(Diagonal(ones(T, m)), Diagonal(d2))
-        cons = precondition(cons, prec_cols)
-        prec = prec_cols * prec_rows * prec
-    end
-    return prec
-end
-
-geometric_mean_factors(A::AbstractMatrix) = map(j -> geometric_mean_factor(A, j), axes(A, 2))
-
-# `1 / sqrt(min * max)` over the finite nonzero magnitudes of column `j`, or one if there are none
-function geometric_mean_factor(A::AbstractMatrix{T}, j::Integer) where {T}
-    lo, hi = T(Inf), zero(T)
-    for a in first(column_entries(A, j))
-        v = abs(a)
-        (v > 0 && isfinite(v)) || continue
-        lo, hi = min(lo, v), max(hi, v)
-    end
-    iszero(hi) && return one(T)
-    flo, fhi = SCALING_FACTOR_BOUNDS
-    return clamp(inv(sqrt(lo) * sqrt(hi)), T(flo), T(fhi))
-end
 
 """
     curtis_reid_preconditioner(cons; iterations)
 
 Curtis-Reid least-squares scaling by `iterations` rounds of block coordinate descent (see the
 math page of the documentation): the scaled matrix is `Diagonal(exp.(r)) * A * Diagonal(exp.(s))`.
+
+Reference: A. R. Curtis and J. K. Reid, "On the automatic scaling of matrices for Gaussian
+elimination", IMA Journal of Applied Mathematics 10 (1972), 118–124.
 """
 function curtis_reid_preconditioner(cons::ConstraintMatrix{T}; iterations::Integer) where {T}
     (; A, At) = cons
@@ -246,10 +213,30 @@ function column_entries(A::SparseMatrixCSC, j::Integer)
     rg = nzrange(A, j)
     return view(nonzeros(A), rg), view(rowvals(A), rg)
 end
-function column_entries(A::AbstractMatrix, j::Integer)
-    idx = findall(!iszero, view(A, :, j))
-    return view(A, idx, j), idx
-end
+
+"""
+    AbstractRescaling
+
+Rescaling of the bounds and the objective applied after preconditioning, see
+[`NoRescaling`](@ref) and [`BoundObjectiveRescaling`](@ref).
+"""
+abstract type AbstractRescaling end
+
+"""
+    NoRescaling()
+
+Leave the bounds and the objective as they are after preconditioning.
+"""
+struct NoRescaling <: AbstractRescaling end
+
+"""
+    BoundObjectiveRescaling()
+
+Multiply the preconditioned bounds by `β = 1 / (1 + ‖b‖₂)` and the objective by
+`γ = 1 / (1 + ‖c‖₂)`, see [`bound_objective_factors`](@ref). This is the default, as in cuPDLPx,
+cuOpt and HPR-LP.
+"""
+struct BoundObjectiveRescaling <: AbstractRescaling end
 
 """
     PreconditioningParameters
@@ -258,36 +245,32 @@ end
 
 $(TYPEDFIELDS)
 """
-@kwdef struct PreconditioningParameters{T <: Number, I <: Number}
+@kwdef struct PreconditioningParameters{T <: Number, I <: Number, R <: AbstractRescaling}
     "norm parameter in the Chambolle-pock preconditioner"
     chambolle_pock_alpha::T
     "iteration parameter in the Ruiz preconditioner"
     ruiz_iter::I
-    "number of geometric-mean passes before Ruiz"
-    geometric_mean_iter::I = 0
-    "number of Curtis-Reid rounds before the geometric mean"
-    curtis_reid_iter::I = 0
-    "whether to rescale the bounds and the objective after preconditioning"
-    bound_objective_rescaling::Bool = false
+    "number of Curtis-Reid rounds before Ruiz"
+    curtis_reid_iter::I = 20
+    "rescaling of the bounds and the objective after preconditioning"
+    bound_objective_rescaling::R = BoundObjectiveRescaling()
 end
 
 function Base.show(io::IO, params::PreconditioningParameters)
-    (; chambolle_pock_alpha, ruiz_iter, geometric_mean_iter, curtis_reid_iter, bound_objective_rescaling) = params
-    return print(io, "PreconditioningParameters: chambolle_pock_alpha=$chambolle_pock_alpha, ruiz_iter=$ruiz_iter, geometric_mean_iter=$geometric_mean_iter, curtis_reid_iter=$curtis_reid_iter, bound_objective_rescaling=$bound_objective_rescaling")
+    (; chambolle_pock_alpha, ruiz_iter, curtis_reid_iter, bound_objective_rescaling) = params
+    return print(io, "PreconditioningParameters: chambolle_pock_alpha=$chambolle_pock_alpha, ruiz_iter=$ruiz_iter, curtis_reid_iter=$curtis_reid_iter, bound_objective_rescaling=$bound_objective_rescaling")
 end
 
 function pdlp_preconditioner(milp::MILP, params::PreconditioningParameters)
     (; A, At) = milp
-    (; chambolle_pock_alpha, ruiz_iter, geometric_mean_iter, curtis_reid_iter) = params
+    (; chambolle_pock_alpha, ruiz_iter, curtis_reid_iter) = params
     cons = ConstraintMatrix(A, At)
     prec_cr = curtis_reid_preconditioner(cons; iterations = curtis_reid_iter)
     cons = precondition(cons, prec_cr)
-    prec_gm = geometric_mean_preconditioner(cons; iterations = geometric_mean_iter)
-    cons = precondition(cons, prec_gm)
     prec_r = ruiz_preconditioner(cons; iterations = ruiz_iter)
     cons_r = precondition(cons, prec_r)
     prec_cp = chambolle_pock_preconditioner(cons_r; alpha = chambolle_pock_alpha)
-    prec = prec_cp * prec_r * prec_gm * prec_cr
+    prec = prec_cp * prec_r * prec_cr
     return prec
 end
 
@@ -342,4 +325,28 @@ end
 
 function rescale_bounds_objective(sol::PrimalDualSolution, β::BatchedNumber, γ::BatchedNumber)
     return PrimalDualSolution(scale_columns(sol.x, β), scale_columns(sol.y, γ))
+end
+
+"""
+    rescale_bounds_objective(milp, sol, rescaling)
+
+Return `(milp, sol)` with bounds and objective rescaled as prescribed by `rescaling`.
+"""
+rescale_bounds_objective(milp::MILP, sol::PrimalDualSolution, ::NoRescaling) = milp, sol
+
+function rescale_bounds_objective(milp::MILP, sol::PrimalDualSolution, ::BoundObjectiveRescaling)
+    β, γ = bound_objective_factors(milp)
+    return rescale_bounds_objective(milp, β, γ), rescale_bounds_objective(sol, β, γ)
+end
+
+"""
+    unrescale_bounds_objective(sol, milp, rescaling)
+
+Undo [`rescale_bounds_objective`](@ref) on a solution `sol` of the rescaled `milp`.
+"""
+unrescale_bounds_objective(sol::PrimalDualSolution, ::MILP, ::NoRescaling) = sol
+
+function unrescale_bounds_objective(sol::PrimalDualSolution, milp::MILP, ::BoundObjectiveRescaling)
+    (; bound_scale, obj_scale) = milp
+    return PrimalDualSolution(sol.x ./ transpose(bound_scale), sol.y ./ transpose(obj_scale))
 end

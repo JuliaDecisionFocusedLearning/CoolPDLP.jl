@@ -200,7 +200,7 @@ end
 
 @testset "Bound and objective rescaling" begin
     milp = MILP(read_instance(Netlib, "afiro")[1]; dataset = Netlib, name = "afiro")
-    algo = HPDLP(; termination_reltol = 1.0e-6, bound_objective_rescaling = true)
+    algo = HPDLP(; termination_reltol = 1.0e-6, bound_objective_rescaling = CoolPDLP.BoundObjectiveRescaling())
     milp_p, sol_p = preprocess(milp, PrimalDualSolution(milp), algo)
     state = initialize(milp_p, sol_p, algo; starting_time = time())
     # the rescaled problem starts from a unit primal weight

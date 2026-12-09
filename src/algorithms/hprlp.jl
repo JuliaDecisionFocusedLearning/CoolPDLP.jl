@@ -38,7 +38,7 @@ function (::Type{HPRLP})(args...; kwargs...)
         curtis_reid_iter = 20,
         ruiz_iter = 10,
         chambolle_pock_alpha = 1.0,
-        bound_objective_rescaling = true,
+        bound_objective_rescaling = BoundObjectiveRescaling(),
         sufficient_decay = 0.2,
         necessary_decay = 0.6,
         artificial_decay = 0.2,
@@ -81,7 +81,7 @@ $(TYPEDFIELDS)
         Sc <: Scratch,
         HS <: HalpernStats,
         CS <: ConvergenceStats,
-        IW <: Union{Nothing, InfeasibilityWorkspace},
+        IW <: InfeasibilityWorkspace,
         B <: BatchedNumber,
     } <: AbstractState{T, V}
     "image `w̄ = (x̄, ȳ)` of the Halpern iterate by the last step, which is the reported solution"
@@ -207,14 +207,13 @@ function initialize(
     halpern.fpe_pending = batched_apply!!(zero, halpern.fpe_pending, halpern.fpe_pending)
     err = KKTErrors(sol)
     kkt_errors!(err, scratch, sol, milp, termination_rule(algo)...)
-    tol = algo.termination.infeasibility_tol
-    stats = ConvergenceStats(err; ray = ray_buffer(sol, tol), starting_time, extra_products = 2)
+    stats = ConvergenceStats(err; ray = zero(sol), starting_time, extra_products = 2)
     return HPRLPState(;
         sol, z = copy(sol), z_anchor = copy(sol), z_bar = zero(sol.x),
         step_sizes, λ, best_σ = copy(σ0),
         best_fpe = batched_expand(sol.x, convert(T, Inf)),
         t1 = batched_expand(sol.x, zero(T)), t2 = batched_expand(sol.x, zero(T)),
-        scratch, halpern, stats, infeas = InfeasibilityWorkspace(sol, tol),
+        scratch, halpern, stats, infeas = InfeasibilityWorkspace(sol),
     )
 end
 
@@ -280,7 +279,7 @@ dual residual and the dual objective use the reduced costs `z̄` of the splittin
 infeasibility candidates are those of [`HPDLP`](@ref).
 """
 function hprlp_termination_check!(
-        stats::ConvergenceStats, infeas::Union{Nothing, InfeasibilityWorkspace}, scratch::Scratch,
+        stats::ConvergenceStats, infeas::InfeasibilityWorkspace, scratch::Scratch,
         sol::PrimalDualSolution, z_bar::AbstractVecOrMat, z_anchor::PrimalDualSolution,
         milp::MILP, params::TerminationParameters, generic::GenericParameters,
     )

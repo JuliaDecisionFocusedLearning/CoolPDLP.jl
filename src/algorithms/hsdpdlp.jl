@@ -236,7 +236,7 @@ $(TYPEDFIELDS)
         Sc <: Scratch,
         HS <: HalpernStats,
         CS <: ConvergenceStats,
-        IW <: Union{Nothing, InfeasibilityWorkspace},
+        IW <: InfeasibilityWorkspace,
         E <: KKTErrors,
     } <: AbstractState{T, V}
     "recovered solution `(x, y) / τ` of the PDHG point `T(z)` at the last check, which is the reported solution"
@@ -348,12 +348,11 @@ function initialize(
     halpern = HalpernStats(sol, ω)
     err = KKTErrors(sol)
     kkt_errors!(err, scratch, sol, milp, termination_rule(algo)...)
-    tol = algo.termination.infeasibility_tol
     newton = HSDStats(batched_fill(err.primal, zero(eltype(err.primal))))
     stats = ConvergenceStats(
-        err; ray = ray_buffer(sol, tol), starting_time, extra_products = 2, algorithm = newton,
+        err; ray = zero(sol), starting_time, extra_products = 2, algorithm = newton,
     )
-    infeas = InfeasibilityWorkspace(sol, tol)
+    infeas = InfeasibilityWorkspace(sol)
     return HSDPDLPState(;
         sol = copy(sol), Tz, z, z_anchor, hsd, ws, step_sizes, scratch, halpern, stats, infeas,
         r_act = zero(sol.x), err_act = KKTErrors(sol),
