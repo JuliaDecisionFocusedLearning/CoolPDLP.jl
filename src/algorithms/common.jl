@@ -103,6 +103,7 @@ specific_parameters(::Type{<:AbstractAlgorithmKind}, ::Type) = NoParameters()
         termination_norm = L2Norm(),
         max_kkt_passes = 10^5,
         time_limit = Inf,
+        infeasibility_tol = sqrt(eps(T)),
         # specific to algorithm `A`, see `specific_parameters`
         kwargs...
     )
@@ -114,6 +115,12 @@ The algorithm stops when, for every instance, the KKT errors meet
 [`termination_margin!!`](@ref)), with the residuals measured in the norm `termination_norm`
 (a [`TerminationNorm`](@ref)). The default `termination_abstol = termination_reltol`
 is the purely relative criterion `error / (1 + norm) ≤ termination_reltol`.
+
+With `infeasibility_tol`, PDHG and PDLP look for infeasibility certificates at every termination
+check, and stop with `MOI.INFEASIBLE` or
+`MOI.DUAL_INFEASIBLE` once a ray's error is below it (see [`infeasibility_check!`](@ref)). These
+checks cost two KKT passes each, which do not count towards `max_kkt_passes`.
+`infeasibility_tol = nothing` removes the detection altogether.
 
 The preconditioning stages and the bound and objective rescaling are described on the math page
 of the documentation.
@@ -150,6 +157,7 @@ function Algorithm{A}(
         termination_norm = L2Norm(),
         max_kkt_passes = 10^5,
         time_limit = Inf,
+        infeasibility_tol = sqrt(eps(T)),
         kwargs...
     ) where {A <: AbstractAlgorithmKind, T, Ti, M, B}
 
@@ -186,6 +194,7 @@ function Algorithm{A}(
         termination_reltol = _T(termination_reltol),
         termination_abstol = _T(termination_abstol),
         max_kkt_passes,
+        infeasibility_tol = convert_tol(_T, infeasibility_tol),
     )
 
     specific = specific_parameters(A, _T; kwargs...)
@@ -293,21 +302,32 @@ function solve(
     starting_time = current_time()
     milp, sol = preprocess(milp_init_cpu, sol_init_cpu, algo)
     state = initialize(milp, sol, algo; starting_time)
-    trivial_solve = nbcons(milp) == 0 && try_solve_noconstraints!(state, milp, algo)
+    trivial_solve = (
+        try_solve_crossed_bounds!(state, milp) ||
+            (nbcons(milp) == 0 && try_solve_noconstraints!(state, milp, algo))
+    )
     if !trivial_solve
         solve!(state, milp, algo)
     end
     return get_solution(state, milp, algo), state.stats
 end
 
+"""
+    convert_tol(T, tol)
+
+Convert an optional tolerance to `T`, keeping `nothing` as is.
+"""
+convert_tol(::Type{T}, tol::Number) where {T} = convert(T, tol)
+convert_tol(::Type, ::Nothing) = nothing
+
 function try_solve_noconstraints!(state::AbstractState, milp::MILP, algo::Algorithm)
     (; c, lv, uv) = milp
     (; sol) = state
     # with no constraint rows, the box-constrained optimum can be read off `c` and the
     # bounds directly, as long as the box is feasible and bounded in the direction `c`
-    # pushes towards (otherwise fall through to the general loop below, same as any other
-    # infeasible/unbounded problem: this package has no dedicated status for either, so it
-    # relies on the iteration/time limit rather than early-exiting with a wrong `OPTIMAL`)
+    # pushes towards (otherwise fall through to the general loop: crossed bounds have already
+    # been reported by `try_solve_crossed_bounds!`, and an unbounded direction is certified by
+    # the infeasibility detection)
     box_feasible = all(lv .<= uv)
     bounded_below = !any(@. (c > 0) & isinf(lv))
     bounded_above = !any(@. (c < 0) & isinf(uv))
@@ -316,10 +336,40 @@ function try_solve_noconstraints!(state::AbstractState, milp::MILP, algo::Algori
         kkt_errors!(state.stats.err, state.scratch, sol, milp, algo.generic.termination_norm)
         state.stats.time_elapsed = current_time() - state.stats.starting_time
         state.stats.termination_status_code = status_code(MOI.OPTIMAL)
+        state.stats.instance_status_code = batched_fill(
+            state.stats.instance_status_code, status_code(MOI.OPTIMAL)
+        )
         return true
     else
         return false
     end
+end
+
+"""
+    try_solve_crossed_bounds!(state, milp)
+
+Give the instances of `milp` whose lower bound exceeds the matching upper bound somewhere the
+status `MOI.INFEASIBLE`, freeze them (see [`freeze_terminated!`](@ref)), and return whether
+every instance is in this case, so that the solve can be skipped.
+
+Such an instance is trivially infeasible, but its ray certificate would need separate
+multipliers for the lower and upper bounds, which [`infeasibility_check!`](@ref) does not have,
+so it is reported without a certificate.
+"""
+function try_solve_crossed_bounds!(state::AbstractState, milp::MILP)
+    (; lv, uv, lc, uc) = milp
+    (; stats) = state
+    crossed = batched_any(lv .> uv) .| batched_any(lc .> uc)
+    infeasible = status_code(MOI.INFEASIBLE)
+    stats.instance_status_code = batched_apply!!(
+        (cr, code) -> ifelse(cr, infeasible, code),
+        stats.instance_status_code, crossed, stats.instance_status_code,
+    )
+    freeze_terminated!(stats)
+    batched_all(identity, crossed) || return false
+    stats.time_elapsed = current_time() - stats.starting_time
+    stats.termination_status_code = infeasible
+    return true
 end
 
 function solve(
@@ -345,6 +395,12 @@ function termination_check!(
     (; sol, scratch, stats) = state
     update_time_elapsed!(stats, algo.generic.time_limit)
     kkt_errors!(stats.err, scratch, sol, milp, algo.generic.termination_norm)
+    # dispatches to a no-op when the detection is disabled (`infeasibility_tol === nothing`): that
+    # is a type-level choice, so it costs nothing and is resolved at trace time under Reactant
+    infeasibility_check!(
+        stats, state.infeas, scratch, ray_candidates(state)..., milp,
+        algo.termination.infeasibility_tol, active_mask(stats),
+    )
     record_error_history!(stats, algo.generic.record_error_history)
     return set_termination_status!!(stats, scratch.b1, algo.termination, algo.generic.time_limit)
 end
