@@ -128,7 +128,7 @@ end
     @test termination_status(stats) == MOI.DUAL_INFEASIBLE
     _, stats = solve(infeasible, HPRLP(; max_kkt_passes = 3000, infeasibility_tol = nothing))
     @test termination_status(stats) == MOI.ITERATION_LIMIT
-    @test isnothing(stats.ray)
+    @test iszero(stats.ray.x) && iszero(stats.ray.y)
 end
 
 @testset "HPRLP σ stays finite on an exactly converged instance" begin
