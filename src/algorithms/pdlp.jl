@@ -2,15 +2,12 @@
     PDLP(args...; kwargs...)
 
 Shortcut for [`Algorithm{PDLP}`](@ref).
-
-Unlike `Algorithm{PDLP}`, it defaults to `curtis_reid_iter = 20`, as in HPR-LP.
 """
 abstract type PDLP <: AbstractAlgorithmKind end
 
 function (::Type{PDLP})(args...; kwargs...)
     return Algorithm{PDLP}(
         args...;
-        curtis_reid_iter = 20,
         kwargs...
     )
 end
@@ -84,23 +81,18 @@ function initialize(
     sol_avg_last = zero(sol)
     sol_restart = copy(sol)
     η = batched_expand(sol.x, fixed_stepsize(milp, algo.step_size))
-    # after bound and objective rescaling both norms are below one, and cuPDLPx starts from ω = 1
-    rescaled = algo.preconditioning.bound_objective_rescaling
-    ω_init = rescaled ? one(T) : primal_weight_init(milp, algo.step_size)
-    ω = batched_expand(sol.x, ω_init)
+    ω = batched_expand(sol.x, primal_weight_init(milp, algo.step_size))
     step_sizes = StepSizes(; η, ω)
     scratch = Scratch(sol)
     iteration = IterationCounter(0, 0, 0)
     restart_stats = RestartStats(sol)
     # The error history is seeded with the starting point, and `restart_check!` reads the errors
     # of the restart point without recomputing them, so both must be filled already.
-    err = KKTErrors(sol)
-    kkt_errors!(err, scratch, sol, milp, L2Norm())  # TODO: count this KKT pass
     # Restarts stay in L2 whatever `termination_norm` is: PDLP's decay factors in
     # `should_restart` assume it, and the stopping test alone must not change the iterates.
-    restart_stats.err_restart = copy(err)
-    (; termination_norm) = algo.generic
-    termination_norm isa L2Norm || kkt_errors!(err, scratch, sol, milp, termination_norm)
+    err_restart = kkt_errors!(KKTErrors(sol), scratch, sol, milp, L2Norm())  # TODO: count this KKT pass
+    restart_stats.err_restart = err_restart
+    err = kkt_errors!(KKTErrors(sol), scratch, sol, milp, algo.generic.termination_norm)
     tol = algo.termination.infeasibility_tol
     stats = ConvergenceStats(err; ray = ray_buffer(sol, tol), starting_time)
     infeas = InfeasibilityWorkspace(sol, tol)

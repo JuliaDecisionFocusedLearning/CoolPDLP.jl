@@ -47,7 +47,7 @@ $(TYPEDFIELDS)
     "relative tolerance on the KKT errors to decide termination, see [`termination_margin!!`](@ref)"
     termination_reltol::T
     "absolute tolerance on the KKT errors to decide termination, see [`termination_margin!!`](@ref)"
-    termination_abstol::T = termination_reltol
+    termination_abstol::T
     "maximum number of multiplications by both the KKT matrix `K` and its transpose `Kᵀ`"
     max_kkt_passes::I
     "relative tolerance for infeasibility certificates, see [`infeasibility_check!`](@ref); `nothing` disables the detection"
@@ -73,8 +73,7 @@ stored in [`KKTErrors`](@ref), i.e. one plus the raw norm.
 Compute, column by column into `dest`, by how much the KKT errors `err` exceed their tolerances:
 the instance has converged when the result is nonpositive.
 
-Following cuPDLP.jl (`optimality_criteria_met`) and cuOpt (`pdlp_termination_strategy`), with
-`ϵₐ = termination_abstol` and `ϵᵣ = termination_reltol`, convergence means
+With `ϵₐ = termination_abstol` and `ϵᵣ = termination_reltol`, convergence means
 
     ‖primal residual‖ ≤ ϵₐ + ϵᵣ ‖b‖
     ‖dual residual‖   ≤ ϵₐ + ϵᵣ ‖c‖
@@ -260,6 +259,8 @@ function instance(stats::ConvergenceStats, i::Int)
         algorithm = instance(stats.algorithm, i),
     )
 end
+
+instance(::Nothing, ::Int) = nothing
 
 function Base.show(io::IO, stats::ConvergenceStats)
     (; err, time_elapsed, kkt_passes, ray_passes) = stats

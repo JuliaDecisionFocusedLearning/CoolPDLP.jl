@@ -69,8 +69,6 @@ is disabled.
 ray_buffer(sol::PrimalDualSolution, ::Number) = zero(sol)
 ray_buffer(::PrimalDualSolution, ::Nothing) = nothing
 
-instance(::Nothing, ::Int) = nothing
-
 function instance(ws::InfeasibilityWorkspace, i::Int)
     return InfeasibilityWorkspace(
         instance(ws.ray, i), instance(ws.cand, i),

@@ -181,8 +181,8 @@ end
         primal = 0.5, primal_scale = 100.0, dual = 0.04, dual_scale = 10.0,
         gap = 1.0e-3, gap_scale = 1.0,
     )
-    function converged(; kwargs...)
-        params = TerminationParameters(; max_kkt_passes = 10^9, kwargs...)
+    function converged(; termination_reltol, termination_abstol = termination_reltol)
+        params = TerminationParameters(; termination_reltol, termination_abstol, max_kkt_passes = 10^9)
         stats = ConvergenceStats(copy(err))
         stop = set_termination_status!!(stats, 0.0, params, Inf)
         @test stop == (termination_status(stats) == MOI.OPTIMAL)
@@ -194,15 +194,13 @@ end
     # absolute only: the largest raw error is 0.5
     @test converged(; termination_reltol = 0.0, termination_abstol = 0.5)
     @test !converged(; termination_reltol = 0.0, termination_abstol = 0.49)
-    # mixed, as in cuPDLP.jl/cuOpt, with ϵₐ = 1e-3: 0.5 ≤ ϵₐ + ϵᵣ * 99 needs ϵᵣ ≥ 5.04e-3,
+    # mixed, with ϵₐ = 1e-3: 0.5 ≤ ϵₐ + ϵᵣ * 99 needs ϵᵣ ≥ 5.04e-3,
     # 0.04 ≤ ϵₐ + ϵᵣ * 9 needs ϵᵣ ≥ 4.33e-3, and the gap (zero objective scale) needs ϵₐ ≥ 1e-3
     @test converged(; termination_reltol = 0.0051, termination_abstol = 1.0e-3)
     @test !converged(; termination_reltol = 0.0051, termination_abstol = 0.9e-3)
     @test !converged(; termination_reltol = 0.005, termination_abstol = 1.0e-3)
     # the default absolute tolerance is the relative one
-    @test TerminationParameters(;
-        termination_reltol = 1.0e-3, max_kkt_passes = 1
-    ).termination_abstol == 1.0e-3
+    @test PDLP(; termination_reltol = 1.0e-3).termination.termination_abstol == 1.0e-3
     # NaN errors never count as converged
     err.primal = NaN
     @test !converged(; termination_reltol = 1.0)

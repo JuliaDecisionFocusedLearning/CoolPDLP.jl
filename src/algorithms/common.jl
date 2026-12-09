@@ -80,9 +80,8 @@ specific_parameters(::Type{<:AbstractAlgorithmKind}, ::Type) = NoParameters()
         # preconditioning
         chambolle_pock_alpha = 1.0,
         ruiz_iter = 10,
-        geometric_mean_iter = 0,
-        curtis_reid_iter = 0,
-        bound_objective_rescaling = false,
+        curtis_reid_iter = 20,
+        bound_objective_rescaling = BoundObjectiveRescaling(),
         # step sizes
         invnorm_scaling = 0.9,
         primal_weight_damping = 0.5,
@@ -112,10 +111,10 @@ specific_parameters(::Type{<:AbstractAlgorithmKind}, ::Type) = NoParameters()
 Constructor for algorithm configs.
 
 The algorithm stops when, for every instance, the KKT errors meet
-`error ≤ termination_abstol + termination_reltol * scale` (see
+`error ≤ termination_abstol + termination_reltol * norm` (see
 [`termination_margin!!`](@ref)), with the residuals measured in the norm `termination_norm`
 (a [`TerminationNorm`](@ref)). The default `termination_abstol = termination_reltol`
-is the purely relative criterion `error / (1 + scale) ≤ termination_reltol`.
+is the purely relative criterion `error / (1 + norm) ≤ termination_reltol`.
 
 With `infeasibility_tol` (see [`default_infeasibility_tol`](@ref)), PDHG and PDLP look for infeasibility
 certificates at every termination check, and stop with `MOI.INFEASIBLE` or
@@ -135,9 +134,8 @@ function Algorithm{A}(
         # preconditioning
         chambolle_pock_alpha = 1.0,
         ruiz_iter = 10,
-        geometric_mean_iter = 0,
-        curtis_reid_iter = 0,
-        bound_objective_rescaling = false,
+        curtis_reid_iter = 20,
+        bound_objective_rescaling = BoundObjectiveRescaling(),
         # step sizes
         invnorm_scaling = 0.9,
         primal_weight_damping = 0.5,
@@ -169,7 +167,6 @@ function Algorithm{A}(
     preconditioning = PreconditioningParameters(;
         chambolle_pock_alpha = _T(chambolle_pock_alpha),
         ruiz_iter,
-        geometric_mean_iter,
         curtis_reid_iter,
         bound_objective_rescaling,
     )
@@ -262,7 +259,7 @@ Apply preconditioning, type conversion and device transfer to `milp_init` and `s
 
 Return a tuple `(milp, sol)`.
 """
-@stable default_union_limit = 2 function preprocess(
+function preprocess(
         milp_init_cpu::MILP,
         sol_init_cpu::PrimalDualSolution,
         algo::Algorithm,
@@ -271,12 +268,9 @@ Return a tuple `(milp, sol)`.
     prec = pdlp_preconditioner(milp_init_cpu, algo.preconditioning)
     milp_cpu = precondition(milp_init_cpu, prec)
     sol_cpu = precondition(sol_init_cpu, prec)
-    # per-instance factors turn shared variable bounds into batched ones, hence a small union
-    if algo.preconditioning.bound_objective_rescaling
-        β, γ = bound_objective_factors(milp_cpu)
-        milp_cpu = rescale_bounds_objective(milp_cpu, β, γ)
-        sol_cpu = rescale_bounds_objective(sol_cpu, β, γ)
-    end
+    milp_cpu, sol_cpu = rescale_bounds_objective(
+        milp_cpu, sol_cpu, algo.preconditioning.bound_objective_rescaling
+    )
 
     # moving to GPU
     milp = perform_conversion(milp_cpu, algo.conversion)
@@ -315,7 +309,7 @@ function solve(
     if !trivial_solve
         solve!(state, milp, algo)
     end
-    return get_solution(state, milp), state.stats
+    return get_solution(state, milp, algo), state.stats
 end
 
 """
@@ -496,8 +490,8 @@ Close the progress bar built by [`init_progress`](@ref), unless it was skipped.
 finish_progress!(prog) = finish!(prog)
 finish_progress!(::NoProgress) = nothing
 
-function get_solution(state::AbstractState, milp::MILP)
-    (; bound_scale, obj_scale) = milp
-    sol = rescale_bounds_objective(state.sol, inv.(bound_scale), inv.(obj_scale))
+function get_solution(state::AbstractState, milp::MILP, algo::Algorithm)
+    rescaling = algo.preconditioning.bound_objective_rescaling
+    sol = unrescale_bounds_objective(state.sol, milp, rescaling)
     return unprecondition(sol, Preconditioner(milp))
 end
