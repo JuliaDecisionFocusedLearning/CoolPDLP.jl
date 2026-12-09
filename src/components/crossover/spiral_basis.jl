@@ -72,7 +72,8 @@ function _linear_independence!(st::_SpiralState)
         kept = _extend_basics(basics, groups, st.A, m; FB)
         length(kept) == m || return false
         return _commit!(kept)
-    catch
+    catch err
+        err isa InterruptException && rethrow()
         return false
     end
 end
@@ -102,7 +103,8 @@ function _solve_basic!(st::_SpiralState)
         end
         st.x[basic] = xb
         st.y = yb
-    catch
+    catch err
+        err isa InterruptException && rethrow()
         return false
     end
     return true

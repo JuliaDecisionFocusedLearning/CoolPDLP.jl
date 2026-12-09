@@ -138,6 +138,7 @@ function crossover!(
         copyto!(sol.y, adapt(get_backend(sol.y), st.y))
         return outcome
     catch err
+        err isa InterruptException && rethrow()
         @warn "SpiralCrossover failed; keeping PDLP point" exception = (err, catch_backtrace())
         return :rejected
     end
