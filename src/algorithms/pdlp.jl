@@ -2,15 +2,12 @@
     PDLP(args...; kwargs...)
 
 Shortcut for [`Algorithm{PDLP}`](@ref).
-
-Unlike `Algorithm{PDLP}`, it defaults to `curtis_reid_iter = 20`, as in HPR-LP.
 """
 abstract type PDLP <: AbstractAlgorithmKind end
 
 function (::Type{PDLP})(args...; kwargs...)
     return Algorithm{PDLP}(
         args...;
-        curtis_reid_iter = 20,
         kwargs...
     )
 end
@@ -30,7 +27,7 @@ $(TYPEDFIELDS)
         It <: IterationCounter,
         RS <: RestartStats,
         CS <: ConvergenceStats,
-        IW <: Union{Nothing, InfeasibilityWorkspace},
+        IW <: InfeasibilityWorkspace,
     } <: AbstractState{T, V}
     "current solution"
     sol::PrimalDualSolution{T, V}
@@ -88,10 +85,7 @@ function initialize(
     sol_avg_last = zero(sol)
     sol_restart = copy(sol)
     η = batched_expand(sol.x, fixed_stepsize(milp, algo.step_size))
-    # after bound and objective rescaling both norms are below one, and cuPDLPx starts from ω = 1
-    rescaled = algo.preconditioning.bound_objective_rescaling
-    ω_init = rescaled ? one(T) : primal_weight_init(milp, algo.step_size)
-    ω = batched_expand(sol.x, ω_init)
+    ω = batched_expand(sol.x, primal_weight_init(milp, algo.step_size))
     step_sizes = StepSizes(; η, ω)
     scratch = Scratch(sol)
     iteration = IterationCounter(0, 0, 0)
@@ -105,11 +99,10 @@ function initialize(
     restart_stats.err_restart = copy(err)
     same_rule = is_restart_rule(termination_rule(algo)...)
     same_rule || kkt_errors!(err, scratch, sol, milp, termination_rule(algo)...)
-    tol = algo.termination.infeasibility_tol
     # each evaluation of the initial KKT errors costs one product by `A` and one by `Aᵀ`
     extra_products = same_rule ? 2 : 4
-    stats = ConvergenceStats(err; ray = ray_buffer(sol, tol), starting_time, extra_products)
-    infeas = InfeasibilityWorkspace(sol, tol)
+    stats = ConvergenceStats(err; ray = zero(sol), starting_time, extra_products)
+    infeas = InfeasibilityWorkspace(sol)
     state = PDLPState(;
         sol, sol_last, sol_avg, sol_avg_last, sol_restart,
         step_sizes, scratch, iteration, restart_stats, stats, infeas

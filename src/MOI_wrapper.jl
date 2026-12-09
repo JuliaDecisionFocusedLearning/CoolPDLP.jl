@@ -251,7 +251,7 @@ function MOI.optimize!(dest::Optimizer{T}, fcache::MOI.Utilities.UniversalFallba
     algo_opts = Dict{Symbol, Any}(:show_progress => !dest.silent)
     for (k, v) in dest.options
         k in algorithm_option_keys && continue
-        algo_opts[k] = k === :termination_norm && v isa AbstractString ? termination_norm(v) : v
+        algo_opts[k] = moi_option(Val(k), v)
     end
     algo = algorithm(float_type, int_type, matrix_type; algo_opts...)
 
@@ -270,8 +270,8 @@ function MOI.optimize!(dest::Optimizer{T}, fcache::MOI.Utilities.UniversalFallba
         # the dual ray `y` and its reduced cost `-Aᵀy` certify primal infeasibility, the ray
         # objective (without the objective constant) is positive
         dest.x = fill(T(NaN), n)
-        # no ray at all when the bounds cross (or the detection is disabled)
-        y = isnothing(stats.ray) ? zeros(T, size(A, 1)) : Array(stats.ray.y)
+        # the ray is zero when the bounds cross (or the detection is disabled)
+        y = Array(stats.ray.y)
         scale = maximum(abs, y; init = zero(eltype(y)))
         dest.y = iszero(scale) ? y : y ./ scale
         dest.z = proj_multiplier.(-(milp.At * dest.y), lv, uv)
@@ -312,7 +312,8 @@ function MOI.optimize!(dest::Optimizer{T}, fcache::MOI.Utilities.UniversalFallba
     return index_map, false
 end
 
-function termination_norm(name::AbstractString)
+moi_option(::Val, v) = v
+function moi_option(::Val{:termination_norm}, name::AbstractString)
     name == "L2" && return L2Norm()
     name == "Linf" && return LInfNorm()
     throw(ArgumentError("termination_norm must be \"L2\", \"Linf\" or a `TerminationNorm`, got $(repr(name))"))

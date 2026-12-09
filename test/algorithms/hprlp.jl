@@ -20,7 +20,7 @@ using Test
     @test algo.preconditioning.curtis_reid_iter == 20
     @test algo.preconditioning.ruiz_iter == 10
     @test algo.preconditioning.chambolle_pock_alpha == 1.0
-    @test algo.preconditioning.bound_objective_rescaling
+    @test algo.preconditioning.bound_objective_rescaling isa CoolPDLP.BoundObjectiveRescaling
     @test algo.specific.reflection_coefficient == 1.0
     @test_throws MethodError HPRLP(; pid_kp = 0.5)
     @test occursin("HPRLP algorithm", sprint(show, algo))
