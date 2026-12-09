@@ -48,8 +48,14 @@ function Base.isapprox(err1::KKTErrors, err2::KKTErrors; kwargs...)
     )
 end
 
-function KKTErrors(sol::PrimalDualSolution{T}) where {T}
-    nan() = batched_expand(sol.x, convert(T, NaN))
+"""
+    KKTErrors([K,] sol)
+
+KKT errors of type `K` (default: that of `sol`), filled with `NaN`.
+"""
+KKTErrors(sol::PrimalDualSolution{T}) where {T} = KKTErrors(T, sol)
+function KKTErrors(::Type{K}, sol::PrimalDualSolution) where {K}
+    nan() = batched_expand(sol.x, convert(K, NaN))
     return KKTErrors(nan(), nan(), nan(), nan(), nan(), nan())
 end
 
@@ -139,6 +145,10 @@ The errors are those of the original problem, before preconditioning and bound a
 rescaling.
 
 The residuals and the norms of the bounds and the objective are measured in the [`TerminationNorm`](@ref) `norm`.
+
+The float type of `err` must be that of `scratch.e1` and may be wider than that of `sol` and
+`milp`: the entries of the residuals and the terms of the objectives are computed in the type of
+`sol`, their norms and sums and everything derived from them in the type of `err`.
 """
 function kkt_errors!(
         err::KKTErrors,
@@ -150,6 +160,13 @@ function kkt_errors!(
     ) where {T}
     (; x, y) = sol
     (; c, c0, lv, uv, A, At, lc, uc, D1, D2) = milp
+    if eltype(scratch.e1) !== eltype(err.gap)
+        throw(
+            ArgumentError(
+                "The KKT errors have type $(eltype(err.gap)) but the scratch space was allocated for $(eltype(scratch.e1)): build it with `Scratch($(eltype(err.gap)), sol)`"
+            )
+        )
+    end
     # the rescaled problem has bounds `β b`, objective `γ c` and solution `(β x, γ y)`
     β, γ = milp.bound_scale, milp.obj_scale
     βr, γr = transpose(β), transpose(γ)
@@ -184,15 +201,15 @@ function kkt_errors!(
     pv = @. scratch.z = (
         safeprod_left(lv, positive_part(z)) - safeprod_left(uv, negative_part(z))
     )
-    pc_sum = colsum!!(scratch.b1, pc)
-    pv_sum = colsum!!(scratch.b2, pv)
+    pc_sum = colsum!!(scratch.e1, pc)
+    pv_sum = colsum!!(scratch.e2, pv)
     # the objective constant cancels out in the gap, but not in its scale
     # both objectives are those of the original problem, hence the division by `β γ`
     dobj = broadcast!!(
-        (p, v, b, g, k) -> (p + v) / (b * g) + k, scratch.b1, pc_sum, pv_sum, β, γ, c0
+        (p, v, b, g, k) -> (p + v) / (b * g) + k, scratch.e1, pc_sum, pv_sum, β, γ, c0
     )
-    cx = colsum!!(scratch.b2, @. scratch.x = c * x)
-    pobj = broadcast!!((cx, b, g, k) -> cx / (b * g) + k, scratch.b2, cx, β, γ, c0)
+    cx = colsum!!(scratch.e2, @. scratch.x = c * x)
+    pobj = broadcast!!((cx, b, g, k) -> cx / (b * g) + k, scratch.e2, cx, β, γ, c0)
 
     err.gap = broadcast!!((a, b) -> abs(a - b), err.gap, pobj, dobj)
     err.gap_scale = broadcast!!((a, b) -> one(T) + abs(a) + abs(b), err.gap_scale, dobj, pobj)

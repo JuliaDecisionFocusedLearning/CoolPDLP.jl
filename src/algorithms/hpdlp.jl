@@ -516,7 +516,7 @@ function pid_update!(
     halpern.best_gap = batched_apply!!(
         halpern.best_gap, restart, primal, primal_scale, dual, dual_scale, halpern.best_gap,
     ) do r, p, ps, d, ds, gap
-        ifelse(r & (balance(p, ps, d, ds) < gap), balance(p, ps, d, ds), gap)
+        ifelse(r & (balance(p, ps, d, ds) < gap), oftype(gap, balance(p, ps, d, ds)), gap)
     end
     return nothing
 end

@@ -239,11 +239,11 @@ function best_error!!(
         scratch::Scratch, sol1::PrimalDualSolution, sol2::PrimalDualSolution,
         milp::MILP, ω::BatchedNumber,
     )
-    # `kkt_errors!` writes into `scratch.b1` and `b2`, so both errors come first
+    # `kkt_errors!` writes into `scratch.e1` and `e2`, so both errors come first
     kkt_errors!(err1, scratch, sol1, milp, L2Norm(), FiniteBounds())
     kkt_errors!(err2, scratch, sol2, milp, L2Norm(), FiniteBounds())
-    abs1 = absolute!!(scratch.b1, err1, ω)
-    abs2 = absolute!!(scratch.b2, err2, ω)
+    abs1 = absolute!!(scratch.e1, err1, ω)
+    abs2 = absolute!!(scratch.e2, err2, ω)
     return broadcast!!(min, abs_err, abs1, abs2), abs1, abs2
 end
 

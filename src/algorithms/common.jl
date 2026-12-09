@@ -415,7 +415,7 @@ function termination_check!(
         algo.termination.infeasibility_tol, active_mask(stats),
     )
     record_error_history!(stats, algo.generic.record_error_history)
-    return set_termination_status!!(stats, scratch.b1, algo.termination, algo.generic.time_limit)
+    return set_termination_status!!(stats, scratch.e1, algo.termination, algo.generic.time_limit)
 end
 
 """

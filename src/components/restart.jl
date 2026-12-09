@@ -49,11 +49,18 @@ mutable struct RestartStats{T <: BatchedNumber, B <: BatchedNumber}
     abs_restart::T
 end
 
-function RestartStats(sol::PrimalDualSolution{T}) where {T}
-    nan() = batched_expand(sol.x, convert(T, NaN))
+"""
+    RestartStats([K,] sol)
+
+Restart statistics with errors of type `K` (default: that of `sol`).
+"""
+RestartStats(sol::PrimalDualSolution{T}) where {T} = RestartStats(T, sol)
+function RestartStats(::Type{K}, sol::PrimalDualSolution) where {K}
+    nan() = batched_expand(sol.x, convert(K, NaN))
+    err() = KKTErrors(K, sol)
     return RestartStats(
         batched_expand(sol.x, false),
-        KKTErrors(sol), KKTErrors(sol), KKTErrors(sol), KKTErrors(sol), KKTErrors(sol),
+        err(), err(), err(), err(), err(),
         nan(), nan(), nan(),
     )
 end
