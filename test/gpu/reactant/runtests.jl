@@ -170,7 +170,11 @@ function test_agreement(state, state_r; rtol)
         @testset "$field" for field in fieldnames(KKTErrors)
             err = unwrap(getfield(state.stats.err, field))
             err_r = unwrap(getfield(state_r.stats.err, field))
-            @test isapprox(err_r, err; rtol)
+            # an error is a difference of terms as large as its scale (the gap is one of two
+            # objectives), so its rounding is relative to that scale, not to the error itself
+            scale_field = Symbol(field, :_scale)
+            scale = hasfield(KKTErrors, scale_field) ? unwrap(getfield(state.stats.err, scale_field)) : 0.0
+            @test isapprox(err_r, err; rtol, atol = rtol * maximum(abs, scale))
         end
     end
 

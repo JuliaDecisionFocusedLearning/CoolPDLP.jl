@@ -35,7 +35,7 @@ checked every `200` iterations; a PI primal weight controller (`pid_kp = 0.97`, 
 
 Deviations from the paper: the Newton tolerance is `1e-9` (see `HSD_NEWTON_TOL`); the primal
 weight stays within `[1e-4, 1e4]` with anti-windup; and the preconditioner is the package default
-(no geometric-mean passes). The optimality test tries both reduced-cost candidates of the paper
+without bound and objective rescaling. The optimality test tries both reduced-cost candidates of the paper
 (see [`refine_kkt_errors!`](@ref)). Infeasibility can only be reported when
 `infeasibility_tol` is not `nothing`.
 """
@@ -47,6 +47,7 @@ function (::Type{HSDPDLP})(args...; kwargs...)
         invnorm_scaling = 0.998,
         necessary_decay = 0.5,
         check_every = 200,
+        bound_objective_rescaling = NoRescaling(),
         kwargs...
     )
 end
