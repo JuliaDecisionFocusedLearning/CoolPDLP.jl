@@ -102,6 +102,7 @@ specific_parameters(::Type{<:AbstractAlgorithmKind}, ::Type) = NoParameters()
         termination_abstol = termination_reltol,
         termination_norm = L2Norm(),
         bound_multiplier = FiniteBounds(),
+        kkt_type = T,
         max_kkt_passes = 10^5,
         time_limit = Inf,
         infeasibility_tol = sqrt(eps(T)),
@@ -117,6 +118,10 @@ The algorithm stops when, for every instance, the KKT errors meet
 (a [`TerminationNorm`](@ref)) and the bound multipliers given by `bound_multiplier` (a
 [`BoundMultiplier`](@ref)). The default `termination_abstol = termination_reltol`
 is the purely relative criterion `error / (1 + norm) ≤ termination_reltol`.
+
+The KKT errors and the two tolerances have the float type `kkt_type`: `T` by default, or a
+wider concrete type, as in `PDLP(Float32; kkt_type = Float64)` (see the math page of the
+documentation).
 
 With `infeasibility_tol`, PDHG and PDLP look for infeasibility certificates at every termination
 check, and stop with `MOI.INFEASIBLE` or
@@ -158,11 +163,14 @@ function Algorithm{A}(
         termination_abstol = termination_reltol,
         termination_norm = L2Norm(),
         bound_multiplier = FiniteBounds(),
+        kkt_type::Type{K} = _T,
         max_kkt_passes = 10^5,
         time_limit = Inf,
         infeasibility_tol = sqrt(eps(T)),
         kwargs...
-    ) where {A <: AbstractAlgorithmKind, T, Ti, M, B}
+    ) where {A <: AbstractAlgorithmKind, T, Ti, M, B, K}
+
+    check_kkt_type(K, T)
 
     conversion = ConversionParameters(
         T, Ti, M; backend,
@@ -193,10 +201,11 @@ function Algorithm{A}(
         time_limit,
         termination_norm,
         bound_multiplier,
+        kkt_type,
     )
     termination = TerminationParameters(;
-        termination_reltol = _T(termination_reltol),
-        termination_abstol = _T(termination_abstol),
+        termination_reltol = K(termination_reltol),
+        termination_abstol = K(termination_abstol),
         max_kkt_passes,
         infeasibility_tol = convert_tol(_T, infeasibility_tol),
     )
@@ -212,6 +221,25 @@ function Algorithm{A}(
         termination,
         specific,
     )
+end
+
+"""
+    check_kkt_type(K, T)
+
+Throw an `ArgumentError` unless `K` is `T` or a concrete float type representing every value of `T`.
+"""
+function check_kkt_type(::Type{K}, ::Type{T}) where {K, T}
+    K === T && return nothing
+    if !(K <: AbstractFloat && isconcretetype(K))
+        throw(ArgumentError("`kkt_type` must be a concrete float type, got $K"))
+    elseif promote_type(K, T) !== K
+        throw(
+            ArgumentError(
+                "`kkt_type = $K` cannot represent every value of the iterates' type $T: choose $T or a wider type"
+            )
+        )
+    end
+    return nothing
 end
 
 function Base.show(io::IO, algo::Algorithm{A}) where {A}
@@ -415,7 +443,7 @@ function termination_check!(
         algo.termination.infeasibility_tol, active_mask(stats),
     )
     record_error_history!(stats, algo.generic.record_error_history)
-    return set_termination_status!!(stats, scratch.b1, algo.termination, algo.generic.time_limit)
+    return set_termination_status!!(stats, scratch.e1, algo.termination, algo.generic.time_limit)
 end
 
 """

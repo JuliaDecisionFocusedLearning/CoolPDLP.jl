@@ -87,12 +87,13 @@ function initialize(
     η = batched_expand(sol.x, fixed_stepsize(milp, algo.step_size))
     ω = batched_expand(sol.x, primal_weight_init(milp, algo.step_size))
     step_sizes = StepSizes(; η, ω)
-    scratch = Scratch(sol)
+    K = algo.generic.kkt_type
+    scratch = Scratch(K, sol)
     iteration = IterationCounter(0, 0, 0)
-    restart_stats = RestartStats(sol)
+    restart_stats = RestartStats(K, sol)
     # The error history is seeded with the starting point, and `restart_check!` reads the errors
     # of the restart point without recomputing them, so both must be filled already.
-    err = KKTErrors(sol)
+    err = KKTErrors(K, sol)
     kkt_errors!(err, scratch, sol, milp, L2Norm(), FiniteBounds())
     # Restarts stay in L2 with finite-bound multipliers whatever the termination settings are: PDLP's decay factors in
     # `should_restart` assume it, and the stopping test alone must not change the iterates.
@@ -239,11 +240,11 @@ function best_error!!(
         scratch::Scratch, sol1::PrimalDualSolution, sol2::PrimalDualSolution,
         milp::MILP, ω::BatchedNumber,
     )
-    # `kkt_errors!` writes into `scratch.b1` and `b2`, so both errors come first
+    # `kkt_errors!` writes into `scratch.e1` and `e2`, so both errors come first
     kkt_errors!(err1, scratch, sol1, milp, L2Norm(), FiniteBounds())
     kkt_errors!(err2, scratch, sol2, milp, L2Norm(), FiniteBounds())
-    abs1 = absolute!!(scratch.b1, err1, ω)
-    abs2 = absolute!!(scratch.b2, err2, ω)
+    abs1 = absolute!!(scratch.e1, err1, ω)
+    abs2 = absolute!!(scratch.e2, err2, ω)
     return broadcast!!(min, abs_err, abs1, abs2), abs1, abs2
 end
 

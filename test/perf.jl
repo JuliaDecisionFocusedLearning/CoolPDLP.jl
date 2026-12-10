@@ -52,4 +52,11 @@ end
         state = initialize(milp, PrimalDualSolution(milp), algo; starting_time = time())
         @test iteration_allocations(state, milp, algo) == 0
     end
+
+    algo = PDLP(Float32; kkt_type = Float64, record_error_history = false)
+    @testset "Float64 KKT errors, batch size $(nbinstances(milp))" for milp in (milps[1], milp_batch)
+        milp = CoolPDLP.set_eltype(Float32, milp)
+        state = initialize(milp, PrimalDualSolution(milp), algo; starting_time = time())
+        @test iteration_allocations(state, milp, algo) == 0
+    end
 end

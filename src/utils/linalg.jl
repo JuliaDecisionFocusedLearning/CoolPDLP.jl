@@ -70,10 +70,18 @@ path (see [`primal_weight_update!!`](@ref) and [`kkt_errors!`](@ref)). This mean
 over/underflow on badly scaled columns where `colnorm` would not; that tradeoff is intentional
 here, since the values it norms are primal-dual residuals that are not expected to approach the
 extremes of the floating-point range in practice.
+
+When the float type of `dest` is not the element type of `x`, each entry of `x` is converted to
+it before it is squared.
 """
-colnorm!!(::Number, v::AbstractVector) = norm(v)
-function colnorm!!(dest::AbstractVector, m::AbstractMatrix)
-    sum!(abs2, transpose(dest), m)
+colnorm!!(::T, v::AbstractVector{T}) where {T <: Number} = norm(v)
+function colnorm!!(::K, v::AbstractVector) where {K <: Number}
+    # `sum` is pairwise only without `init`, and then needs a first entry
+    isempty(v) && return zero(K)
+    return sqrt(sum(x -> abs2(convert(K, x)), v))
+end
+function colnorm!!(dest::AbstractVector{K}, m::AbstractMatrix) where {K}
+    sum!(x -> abs2(convert(K, x)), transpose(dest), m)
     dest .= sqrt.(dest)
     return dest
 end
@@ -125,10 +133,12 @@ struct ActiveBounds <: BoundMultiplier end
     colnorm!!(dest, x, norm::TerminationNorm)
 
 Compute the norm `norm` of `x`, or one norm per column if `x` is batched, into
-`dest`. An empty column has norm zero.
+`dest`. An empty column has norm zero. The result has the float type of `dest`.
 """
 colnorm!!(dest, x::AbstractVecOrMat, ::L2Norm) = colnorm!!(dest, x)
-colnorm!!(::Number, v::AbstractVector{T}, ::LInfNorm) where {T} = mapreduce(abs, max, v; init = zero(T))
+function colnorm!!(dest::Number, v::AbstractVector{T}, ::LInfNorm) where {T}
+    return oftype(dest, mapreduce(abs, max, v; init = zero(T)))
+end
 function colnorm!!(dest::AbstractVector, m::AbstractMatrix, ::LInfNorm)
     # the absolute values are nonnegative, so zero is a neutral starting point for `max`
     fill!(dest, zero(eltype(dest)))
@@ -148,10 +158,17 @@ coldot(a::AbstractVecOrMat, b::AbstractVecOrMat) = vec(sum(a .* b; dims = 1))
     colsum!!(dest, x)
 
 Compute the sum of `x`, or one sum per column if `x` is batched, into `dest`.
+
+The sum is accumulated in the float type of `dest`.
 """
-colsum!!(::Number, v::AbstractVector) = sum(v)
-function colsum!!(dest::AbstractVector, m::AbstractMatrix)
-    sum!(transpose(dest), m)
+colsum!!(::T, v::AbstractVector{T}) where {T <: Number} = sum(v)
+function colsum!!(::K, v::AbstractVector) where {K <: Number}
+    # `sum` is pairwise only without `init`, and then needs a first entry
+    isempty(v) && return zero(K)
+    return sum(x -> convert(K, x), v)
+end
+function colsum!!(dest::AbstractVector{K}, m::AbstractMatrix) where {K}
+    sum!(x -> convert(K, x), transpose(dest), m)
     return dest
 end
 

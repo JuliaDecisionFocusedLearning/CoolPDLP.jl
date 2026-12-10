@@ -15,6 +15,7 @@ end
     @testset "$M" for M in (GPUSparseMatrixCSR, cuSPARSE.CuSparseMatrixCSR)
         test_batching(M, CUDABackend())
     end
+    test_batching(GPUSparseMatrixCSR, CUDABackend(), Float32; kkt_type = Float64)
 end
 @testset "MOI" begin
     import cuSPARSE
