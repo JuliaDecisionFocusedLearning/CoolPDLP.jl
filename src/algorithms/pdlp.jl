@@ -239,8 +239,11 @@ function restart!(
     ) = state
     (; restart_from_avg, err_restart, err_avg, err_current) = restart_stats
 
-    # identify candidate, column by column
-    batched_select!(sol, restart, restart_from_avg, sol_avg)
+    # identify candidate, column by column: the average where a restarting column selected it
+    from_avg(restart, restart_from_avg, avg, current) = ifelse(restart & restart_from_avg, avg, current)
+    restart_row, restart_from_avg_row = transpose(restart), transpose(restart_from_avg)
+    broadcast!!(from_avg, sol.x, restart_row, restart_from_avg_row, sol_avg.x, sol.x)
+    broadcast!!(from_avg, sol.y, restart_row, restart_from_avg_row, sol_avg.y, sol.y)
     # the restart point is the candidate just selected, so its errors are already known
     select_errors!!(err_restart, restart, restart_from_avg, err_avg, err_current)
     # update step sizes (must be done before losing previous restart)

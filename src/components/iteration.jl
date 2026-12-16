@@ -40,7 +40,7 @@ Count a restart at the current step for the columns where `restart` holds.
 """
 function add_restart!(iteration::IterationCounter, restart::BatchedNumber)
     (; outer, last_restart, total) = iteration
-    iteration.outer = broadcast!!((r, o) -> ifelse(r, o + one(o), o), outer, restart, outer)
+    iteration.outer = broadcast!!(+, outer, outer, restart)
     iteration.last_restart = broadcast!!(ifelse, last_restart, restart, total, last_restart)
     return nothing
 end

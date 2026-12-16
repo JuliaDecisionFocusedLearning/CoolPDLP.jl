@@ -1,5 +1,5 @@
 using CoolPDLP
-using CoolPDLP: batched_any, initialize, nbinstances, restart!, restart_check!, save_last!,
+using CoolPDLP: initialize, nbinstances, restart!, restart_check!, save_last!,
     step!, termination_check!
 using Random
 using Test
@@ -44,7 +44,7 @@ function solve_saving_every_step!(state, milp, algo)
         end
         must_terminate = termination_check!(state, milp, algo)
         restart = restart_check!(state, milp, algo)
-        if !must_terminate & batched_any(restart)
+        if !must_terminate & any(restart)
             restart!(state, restart, algo)
         end
     end

@@ -384,10 +384,10 @@ end
     # the norm is a type parameter, so a loop compiled for one norm refuses another
     algo2, algoinf = (
         PDLP(
-                Float64, Int64, Matrix;
-                backend = nothing, termination_norm, max_kkt_passes = 100, check_every = 50,
-                record_error_history = false,
-            ) for termination_norm in (L2Norm(), LInfNorm())
+            Float64, Int64, Matrix;
+            backend = nothing, termination_norm, max_kkt_passes = 100, check_every = 50,
+            record_error_history = false,
+        ) for termination_norm in (L2Norm(), LInfNorm())
     )
     milp, sol = preprocess(milp0, sol0, algo2)
     state_r = to_rarray(initialize(milp, sol, algo2; starting_time = time()); track_numbers = true)

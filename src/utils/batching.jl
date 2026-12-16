@@ -79,6 +79,8 @@ batched_all(f::F, a::AbstractVector) where {F} = all(f, a)
     batched_any(val)
 
 Return whether the per-instance condition `val` holds for at least one instance.
+
+The condition of a single instance is returned as it is: in a Reactant-compiled solve it is a traced boolean, which `any` cannot iterate.
 """
 batched_any(val::Number) = val
 batched_any(val::AbstractVector) = any(val)

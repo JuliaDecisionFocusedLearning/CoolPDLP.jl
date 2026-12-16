@@ -1,6 +1,6 @@
 using Chairmarks
 using CoolPDLP
-using CoolPDLP: batched_any, nbinstances, restart!, restart_check!, save_last!, step!,
+using CoolPDLP: nbinstances, restart!, restart_check!, save_last!, step!,
     termination_check!
 using MathOptBenchmarkInstances
 using Preferences: load_preference
@@ -35,7 +35,7 @@ function run_iterations!(state, milp, algo, n)
         step!(state, milp)
         termination_check!(state, milp, algo)
         restart = restart_check!(state, milp, algo)
-        batched_any(restart) && restart!(state, restart, algo)
+        any(restart) && restart!(state, restart, algo)
     end
     return nothing
 end

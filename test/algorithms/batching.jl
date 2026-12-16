@@ -1,5 +1,5 @@
 using CoolPDLP
-using CoolPDLP: KKTErrors, Scratch, batched_any, initialize, instance, kkt_errors!,
+using CoolPDLP: KKTErrors, Scratch, initialize, instance, kkt_errors!,
     nbinstances, prog_showvalues, relative, restart!, restart_check!, save_last!, step!,
     termination_status
 using Random
@@ -165,7 +165,7 @@ function run_checks!(state, milp, algo, nchecks)
         step!(state, milp)
         restart = restart_check!(state, milp, algo)
         decision = copy(restart)
-        batched_any(restart) && restart!(state, restart, algo)
+        any(restart) && restart!(state, restart, algo)
         decision
     end
 end

@@ -119,22 +119,6 @@ function batched_select!(
 end
 
 """
-    batched_select!(sol, cond1, cond2, sol_other)
-
-Overwrite the columns of `sol` for which both `cond1` and `cond2` hold with those of `sol_other`.
-"""
-function batched_select!(
-        sol::PrimalDualSolution, cond1::BatchedNumber, cond2::BatchedNumber,
-        sol_other::PrimalDualSolution,
-    )
-    cond1r, cond2r = transpose(cond1), transpose(cond2)
-    select(c1, c2, other, own) = ifelse(c1 & c2, other, own)
-    broadcast!!(select, sol.x, cond1r, cond2r, sol_other.x, sol.x)
-    broadcast!!(select, sol.y, cond1r, cond2r, sol_other.y, sol.y)
-    return sol
-end
-
-"""
     batched_zero!(sol, cond)
 
 Set the columns of `sol` for which `cond` holds to zero.
