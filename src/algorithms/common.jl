@@ -313,7 +313,7 @@ function solve(
     if !trivial_solve
         solve!(state, milp, algo)
     end
-    return get_solution(state, milp, algo), state.stats
+    return get_solution(state, milp), state.stats
 end
 
 """
@@ -470,8 +470,7 @@ Close the progress bar built by [`init_progress`](@ref), unless it was skipped.
 finish_progress!(prog) = finish!(prog)
 finish_progress!(::NoProgress) = nothing
 
-function get_solution(state::AbstractState, milp::MILP, algo::Algorithm)
-    rescaling = algo.preconditioning.bound_objective_rescaling
-    sol = unrescale_bounds_objective(state.sol, milp, rescaling)
+function get_solution(state::AbstractState, milp::MILP)
+    sol = unrescale_bounds_objective(state.sol, milp)
     return unprecondition(sol, Preconditioner(milp))
 end

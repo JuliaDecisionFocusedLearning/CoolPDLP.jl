@@ -231,7 +231,9 @@ Return the convergence stats of the `i`-th instance of a batch.
 
 Its termination status is the one this instance reached on its own (optimal or certified
 infeasible) if any, and that of the whole batch otherwise (e.g. a time limit). Its number of KKT
-passes is the one at which it terminated: the instance was frozen from then on.
+passes is the one at which it terminated: the instance was frozen from then on. Its number of
+ray passes is that of the whole batch, since the infeasibility checks run on every instance at
+once.
 """
 function instance(stats::ConvergenceStats, i::Int)
     code_i = instance_num(stats.instance_status_code, i)
