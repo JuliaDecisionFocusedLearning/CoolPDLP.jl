@@ -1,7 +1,7 @@
 using CoolPDLP
 using CoolPDLP: IterationCounter, KKTErrors, RestartParameters, RestartStats, Scratch,
-    absolute!!, batched_mean, batched_similar, initialize, kkt_errors!, nbinstances,
-    restart_check!, save_last!, should_restart, solve!, step!
+    absolute!!, batched_similar, initialize, kkt_errors!, nbinstances,
+    restart_check!, save_last!, should_restart!!, solve!, step!
 using Random: Random, Xoshiro
 using Test
 
@@ -35,24 +35,37 @@ using Test
     end
 end
 
-@testset "Parametrizable batch aggregation" begin
-    sol = PrimalDualSolution(zeros(6, 3), zeros(4, 3))
-    stats = RestartStats(sol)
-    stats.abs_candidate .= [0.1, 0.1, 1.0]
-    stats.abs_candidate_last .= 2.0
-    stats.abs_restart .= 1.0
-    iteration = IterationCounter(0, 1, 10)
-
-    params(f) = RestartParameters(;
-        sufficient_decay = 0.5, necessary_decay = 0.8, artificial_decay = 1.0,
-        batch_aggregation = f,
+@testset "Restart decision per instance" begin
+    params = RestartParameters(;
+        sufficient_decay = 0.2, necessary_decay = 0.8, artificial_decay = 0.5,
     )
-    # the mean of the candidate errors has decayed enough, their maximum has not
-    @test should_restart(stats, iteration, params(batched_mean))
-    @test !should_restart(stats, iteration, params(maximum))
+    # one column per case: sufficient decay, necessary decay without local progress,
+    # necessary decay with local progress, no decay, long inner loop
+    abs_candidate = [0.1, 0.5, 0.5, 0.9, 0.9]
+    abs_candidate_last = [2.0, 0.4, 0.6, 0.8, 2.0]
+    last_restart = [8, 8, 8, 8, 5]
+    expected = [true, true, false, false, true]
 
-    # the aggregation reaches the restart parameters through the algorithm constructor
-    @test PDLP(; restart_batch_aggregation = maximum).restart.batch_aggregation === maximum
+    sol = PrimalDualSolution(zeros(6, 5), zeros(4, 5))
+    stats = RestartStats(sol)
+    stats.abs_candidate .= abs_candidate
+    stats.abs_candidate_last .= abs_candidate_last
+    stats.abs_restart .= 1.0
+    iteration = IterationCounter([0, 0, 0, 0, 0], last_restart, 10)
+    restart = should_restart!!(stats.restart, stats, iteration, params)
+    @test restart === stats.restart
+    @test restart == expected
+
+    # each column decides like the same instance on its own
+    sol_single = PrimalDualSolution(zeros(6), zeros(4))
+    for i in eachindex(expected)
+        stats_single = RestartStats(sol_single)
+        stats_single.abs_candidate = abs_candidate[i]
+        stats_single.abs_candidate_last = abs_candidate_last[i]
+        stats_single.abs_restart = 1.0
+        iteration_single = IterationCounter(0, last_restart[i], 10)
+        @test should_restart!!(false, stats_single, iteration_single, params) === expected[i]
+    end
 end
 
 @testset "Restarts do not depend on the termination norm" begin

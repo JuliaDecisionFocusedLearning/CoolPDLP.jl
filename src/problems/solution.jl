@@ -77,12 +77,6 @@ function Base.zero(z::PrimalDualSolution{T}) where {T}
     )
 end
 
-function zero!(z::PrimalDualSolution{T}) where {T}
-    zero!(z.x)
-    zero!(z.y)
-    return nothing
-end
-
 function Base.copy!(z1::PrimalDualSolution, z2::PrimalDualSolution)
     copy!(z1.x, z2.x)
     copy!(z1.y, z2.y)
@@ -121,6 +115,19 @@ function batched_select!(
     condr = transpose(cond)
     broadcast!!(ifelse, sol.x, condr, sol_other.x, sol.x)
     broadcast!!(ifelse, sol.y, condr, sol_other.y, sol.y)
+    return sol
+end
+
+"""
+    batched_zero!(sol, cond)
+
+Set the columns of `sol` for which `cond` holds to zero.
+"""
+function batched_zero!(sol::PrimalDualSolution, cond::BatchedNumber)
+    condr = transpose(cond)
+    reset(c, v) = ifelse(c, zero(v), v)
+    broadcast!!(reset, sol.x, condr, sol.x)
+    broadcast!!(reset, sol.y, condr, sol.y)
     return sol
 end
 

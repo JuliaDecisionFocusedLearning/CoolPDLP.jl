@@ -60,7 +60,7 @@ function instance(state::PDLPState, i::Int)
         instance(state.sol_restart, i),
         instance(state.step_sizes, i),
         instance(state.scratch, i),
-        state.iteration,
+        instance(state.iteration, i),
         instance(state.restart_stats, i),
         instance(state.stats, i),
     )
@@ -80,12 +80,12 @@ function initialize(
     ω = batched_expand(sol.x, primal_weight_init(milp, algo.step_size))
     step_sizes = StepSizes(; η, ω)
     scratch = Scratch(sol)
-    iteration = IterationCounter(0, 0, 0)
+    iteration = IterationCounter(sol)
     restart_stats = RestartStats(sol)
     # The error history is seeded with the starting point, and `restart_check!` reads the errors
     # of the restart point without recomputing them, so both must be filled already.
     # Restarts stay in L2 whatever `termination_norm` is: PDLP's decay factors in
-    # `should_restart` assume it, and the stopping test alone must not change the iterates.
+    # `should_restart!!` assume it, and the stopping test alone must not change the iterates.
     err_restart = kkt_errors!(KKTErrors(sol), scratch, sol, milp, L2Norm())  # TODO: count this KKT pass
     restart_stats.err_restart = err_restart
     err = kkt_errors!(KKTErrors(sol), scratch, sol, milp, algo.generic.termination_norm)
@@ -115,8 +115,8 @@ function solve!(
         step!(state, milp)
         next_progress!(prog, state)
         must_terminate = termination_check!(state, milp, algo)
-        @trace if !must_terminate & restart_check!(state, milp, algo)
-            restart!(state, algo)
+        @trace if !must_terminate & batched_any(restart_check!(state, milp, algo))
+            restart!(state, state.restart_stats.restart, algo)
         end
     end
     finish_progress!(prog)
@@ -131,7 +131,7 @@ function step!(
     pdhg_update!(sol, scratch, step_sizes, milp)
     state.stats.kkt_passes += 1
     update_average!(state)
-    add_inner!(state.iteration)
+    add_step!(state.iteration)
     return nothing
 end
 
@@ -163,12 +163,12 @@ end
 """
     restart_check!(state, milp, algo)
 
-Refresh the restart statistics of `state` and decide whether the next iteration should restart.
+Refresh the restart statistics of `state` and decide which instances should restart.
 
 Pick the better of the current and averaged iterates as the restart candidate, record which one
 it was (column by column) in `state.restart_stats.restart_from_avg`, and return the decision of
-[`should_restart`](@ref): a single boolean for the whole batch, which is what [`restart!`](@ref)
-is guarded by.
+[`should_restart!!`](@ref), which holds one boolean per column and is what [`restart!`](@ref)
+takes. The decision is kept in `state.restart_stats.restart`.
 """
 function restart_check!(
         state::PDLPState,
@@ -196,7 +196,10 @@ function restart_check!(
     # `err_restart` stays valid between restarts, only the primal weight `ω` moves
     restart_stats.abs_restart = absolute!!(restart_stats.abs_restart, err_restart, ω)
 
-    return should_restart(restart_stats, iteration, algo.restart)
+    restart_stats.restart = should_restart!!(
+        restart_stats.restart, restart_stats, iteration, algo.restart,
+    )
+    return restart_stats.restart
 end
 
 """
@@ -220,32 +223,38 @@ function best_error!!(
 end
 
 """
-    restart!(state, algo)
+    restart!(state, restart, algo)
 
-Restart the PDLP iterations from the candidate selected by [`restart_check!`](@ref).
+Restart the PDLP iterations of the columns where `restart` holds, from the candidate selected by
+[`restart_check!`](@ref).
+
+The other columns keep their iterates, averages, restart point, step sizes and counters.
 """
-function restart!(state::PDLPState{T}, algo::Algorithm{PDLP}) where {T}
+function restart!(
+        state::PDLPState{T}, restart::BatchedNumber, algo::Algorithm{PDLP}
+    ) where {T}
     (;
         sol, sol_avg, sol_restart,
         step_sizes, iteration, scratch, restart_stats,
     ) = state
+    (; restart_from_avg, err_restart, err_avg, err_current) = restart_stats
 
-    # identify candidate, column by column
-    batched_select!(sol, restart_stats.restart_from_avg, sol_avg)
+    # identify candidate, column by column: the average where a restarting column selected it
+    from_avg(restart, restart_from_avg, avg, current) = ifelse(restart & restart_from_avg, avg, current)
+    restart_row, restart_from_avg_row = transpose(restart), transpose(restart_from_avg)
+    broadcast!!(from_avg, sol.x, restart_row, restart_from_avg_row, sol_avg.x, sol.x)
+    broadcast!!(from_avg, sol.y, restart_row, restart_from_avg_row, sol_avg.y, sol.y)
     # the restart point is the candidate just selected, so its errors are already known
-    select_errors!!(
-        restart_stats.err_restart, restart_stats.restart_from_avg,
-        restart_stats.err_avg, restart_stats.err_current,
-    )
+    select_errors!!(err_restart, restart, restart_from_avg, err_avg, err_current)
     # update step sizes (must be done before losing previous restart)
-    reset_stepsize!(step_sizes)
+    reset_stepsize!(step_sizes, restart)
     step_sizes.ω = primal_weight_update!!(
-        scratch, step_sizes, sol, sol_restart, algo.step_size
+        scratch, step_sizes, restart, sol, sol_restart, algo.step_size
     )
     # update solutions
-    zero!(sol_avg)
-    copy!(sol_restart, sol)
+    batched_zero!(sol_avg, restart)
+    batched_select!(sol_restart, restart, sol)
     # update counters
-    add_outer!(iteration)
+    add_restart!(iteration, restart)
     return nothing
 end
