@@ -1,5 +1,5 @@
 using CoolPDLP
-using CoolPDLP: fixed_stepsize, initialize, primal_weight_update!!
+using CoolPDLP: batched_expand, fixed_stepsize, initialize, primal_weight_update!!
 using LinearAlgebra
 using SparseArrays
 using Random
@@ -30,8 +30,9 @@ end
         state = initialize(milp, PrimalDualSolution(milp), algo; starting_time = time())
         ω = copy(state.step_sizes.ω)
         # the candidate sits exactly on the restart point, so there is nothing to learn from it
+        restart = batched_expand(state.sol.x, true)
         updated = primal_weight_update!!(
-            state.scratch, state.step_sizes, state.sol, state.sol, algo.step_size
+            state.scratch, state.step_sizes, restart, state.sol, state.sol, algo.step_size
         )
         @test updated == ω
     end

@@ -1,5 +1,5 @@
 using CoolPDLP
-using CoolPDLP: batched_all, batched_expand, batched_mean, batched_similar,
+using CoolPDLP: batched_all, batched_any, batched_expand, batched_similar,
     batched_zeros, instance, instance_num, instance_vec, nbinstances
 using JLArrays
 using Random
@@ -36,8 +36,10 @@ end
     @test batched_all(>(0), [1.0, 2.0])
     @test !batched_all(>(0), [1.0, -2.0])
 
-    @test batched_mean(2.0) == 2.0
-    @test batched_mean([1.0, 2.0, 3.0]) == 2.0
+    @test batched_any(true)
+    @test !batched_any(false)
+    @test batched_any([false, true])
+    @test !batched_any([false, false])
 end
 
 @testset "Batched allocation" begin

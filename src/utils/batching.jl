@@ -76,9 +76,9 @@ batched_all(f::F, a::Number) where {F} = f(a)
 batched_all(f::F, a::AbstractVector) where {F} = all(f, a)
 
 """
-    batched_mean(val)
+    batched_any(val)
 
-Average a per-instance quantity over all the instances, yielding a single number.
+Return whether the per-instance condition `val` holds for at least one instance.
 """
-batched_mean(val::Number) = val
-batched_mean(val::AbstractVector) = sum(val) / length(val)
+batched_any(val::Number) = val
+batched_any(val::AbstractVector) = any(val)

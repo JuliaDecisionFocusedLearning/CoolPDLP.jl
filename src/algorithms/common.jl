@@ -90,7 +90,6 @@ specific_parameters(::Type{<:AbstractAlgorithmKind}, ::Type) = NoParameters()
         sufficient_decay = 0.2,
         necessary_decay = 0.8,
         artificial_decay = 0.36,
-        restart_batch_aggregation = batched_mean,
         # generic
         show_progress = false,
         check_every = 100,
@@ -132,7 +131,6 @@ function Algorithm{A}(
         sufficient_decay = 0.2,
         necessary_decay = 0.8,
         artificial_decay = 0.36,
-        restart_batch_aggregation = batched_mean,
         # generic
         show_progress = false,
         check_every = 100,
@@ -164,7 +162,6 @@ function Algorithm{A}(
         sufficient_decay = _T(sufficient_decay),
         necessary_decay = _T(necessary_decay),
         artificial_decay = _T(artificial_decay),
-        batch_aggregation = restart_batch_aggregation,
     )
     generic = GenericParameters(;
         show_progress,
@@ -225,13 +222,13 @@ end
 """
     progress_value(rel)
 
-Format a relative error for the progress display: the value itself for a single instance, the maximum and mean over the instances for a batch.
+Format a relative error for the progress display: the value itself for a single instance, the maximum and minimum over the instances for a batch.
 
 The two summaries are printed in fixed width so that they line up across the progress rows.
 """
 progress_value(rel::Number) = rel
 function progress_value(rel::AbstractVector)
-    return "max $(format_error(maximum(rel))), mean $(format_error(batched_mean(rel)))"
+    return "max $(format_error(maximum(rel))), min $(format_error(minimum(rel)))"
 end
 
 """

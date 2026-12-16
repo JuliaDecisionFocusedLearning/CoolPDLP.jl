@@ -77,12 +77,6 @@ function Base.zero(z::PrimalDualSolution{T}) where {T}
     )
 end
 
-function zero!(z::PrimalDualSolution{T}) where {T}
-    zero!(z.x)
-    zero!(z.y)
-    return nothing
-end
-
 function Base.copy!(z1::PrimalDualSolution, z2::PrimalDualSolution)
     copy!(z1.x, z2.x)
     copy!(z1.y, z2.y)
@@ -121,6 +115,35 @@ function batched_select!(
     condr = transpose(cond)
     broadcast!!(ifelse, sol.x, condr, sol_other.x, sol.x)
     broadcast!!(ifelse, sol.y, condr, sol_other.y, sol.y)
+    return sol
+end
+
+"""
+    batched_select!(sol, cond1, cond2, sol_other)
+
+Overwrite the columns of `sol` for which both `cond1` and `cond2` hold with those of `sol_other`.
+"""
+function batched_select!(
+        sol::PrimalDualSolution, cond1::BatchedNumber, cond2::BatchedNumber,
+        sol_other::PrimalDualSolution,
+    )
+    cond1r, cond2r = transpose(cond1), transpose(cond2)
+    select(c1, c2, other, own) = ifelse(c1 & c2, other, own)
+    broadcast!!(select, sol.x, cond1r, cond2r, sol_other.x, sol.x)
+    broadcast!!(select, sol.y, cond1r, cond2r, sol_other.y, sol.y)
+    return sol
+end
+
+"""
+    batched_zero!(sol, cond)
+
+Set the columns of `sol` for which `cond` holds to zero.
+"""
+function batched_zero!(sol::PrimalDualSolution, cond::BatchedNumber)
+    condr = transpose(cond)
+    reset(c, v) = ifelse(c, zero(v), v)
+    broadcast!!(reset, sol.x, condr, sol.x)
+    broadcast!!(reset, sol.y, condr, sol.y)
     return sol
 end
 

@@ -1,6 +1,6 @@
 using CoolPDLP
-using CoolPDLP: initialize, nbinstances, restart!, restart_check!, save_last!, step!,
-    termination_check!
+using CoolPDLP: batched_any, initialize, nbinstances, restart!, restart_check!, save_last!,
+    step!, termination_check!
 using Random
 using Test
 
@@ -43,8 +43,9 @@ function solve_saving_every_step!(state, milp, algo)
             step!(state, milp)
         end
         must_terminate = termination_check!(state, milp, algo)
-        if !must_terminate & restart_check!(state, milp, algo)
-            restart!(state, algo)
+        restart = restart_check!(state, milp, algo)
+        if !must_terminate & batched_any(restart)
+            restart!(state, restart, algo)
         end
     end
     return state
@@ -64,7 +65,7 @@ end
         state = solve!(init(), milp, algo)
         state_ref = solve_saving_every_step!(init(), milp, algo)
         # guard against a vacuous comparison: the restart check must have triggered
-        @test state.iteration.outer > 0
+        @test all(>(0), state.iteration.outer)
         @test state.iteration.outer == state_ref.iteration.outer
         @test state.stats.kkt_passes == state_ref.stats.kkt_passes
         @test same(state.sol, state_ref.sol)
