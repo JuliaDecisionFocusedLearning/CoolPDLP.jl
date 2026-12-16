@@ -171,10 +171,12 @@ function test_agreement(state, state_r; rtol)
             err = unwrap(getfield(state.stats.err, field))
             err_r = unwrap(getfield(state_r.stats.err, field))
             # an error is a difference of terms as large as its scale (the gap is one of two
-            # objectives), so its rounding is relative to that scale, not to the error itself
+            # objectives), so its rounding is relative to that scale, not to the error itself;
+            # each instance of a batch has its own
             scale_field = Symbol(field, :_scale)
             scale = hasfield(KKTErrors, scale_field) ? unwrap(getfield(state.stats.err, scale_field)) : 0.0
-            @test isapprox(err_r, err; rtol, atol = rtol * maximum(abs, scale))
+            agree(a, b, s) = isapprox(a, b; rtol, atol = rtol * abs(s))
+            @test all(agree.(err_r, err, scale))
         end
     end
 
