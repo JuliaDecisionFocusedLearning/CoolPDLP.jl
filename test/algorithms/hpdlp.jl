@@ -118,6 +118,30 @@ end
     @test all(isfinite, state.sol.x)
 end
 
+@testset "Each restart criterion on its own" begin
+    # one instance per criterion, with the default decays 0.2 (sufficient), 0.5 (necessary) and
+    # 0.36 (artificial), after 100 iterations in all
+    algo = HPDLP()
+    sol = PrimalDualSolution(zeros(2, 4), zeros(1, 4))
+    halpern = CoolPDLP.HalpernStats(sol, ones(4))
+    halpern.total = 100
+    halpern.fpe_initial = fill(1.0, 4)
+    # sufficient decay; necessary decay with a residual that grew since the last check; the
+    # same decay while the residual still shrinks; no decay, but a long inner loop
+    halpern.fpe = [0.1, 0.4, 0.4, 0.9]
+    halpern.fpe_last = [Inf, 0.3, 0.5, 0.8]
+    halpern.inner = [10.0, 10.0, 10.0, 50.0]
+    restart = CoolPDLP.halpern_restart_check!(halpern, algo.restart, false, trues(4))
+    @test restart == [true, true, false, true]
+    # the residual history starts over at a restart, and moves on otherwise
+    @test halpern.fpe_last == [Inf, Inf, 0.4, Inf]
+    # a terminated instance and the end of the solve both block every restart
+    halpern.fpe_last = [Inf, 0.3, 0.5, 0.8]
+    @test CoolPDLP.halpern_restart_check!(halpern, algo.restart, false, [false, true, true, true]) ==
+        [false, true, false, true]
+    @test !any(CoolPDLP.halpern_restart_check!(halpern, algo.restart, true, trues(4)))
+end
+
 @testset "Primal weight control with boxed variables" begin
     # every variable has two finite bounds, so without active-bound reduced costs the dual
     # residual is zero for every iterate and the controller never accepts a weight update

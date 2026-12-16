@@ -183,14 +183,13 @@ r_i = -\frac{1}{|J_i|} \sum_{j \in J_i} \left(\log|a_{ij}| + s_j\right), \qquad 
 
 and symmetrically for $s_j$ given $r$ over the nonzeros of column $j$.
 CoolPDLP alternates these two exact updates (block coordinate descent) for `curtis_reid_iter` rounds, 20 by default, starting from $r = s = 0$.
+Only nonzero finite entries count: a row or column without any keeps the factor $1$, and the factors are clamped to $[10^{-20}, 10^{20}]$.
 Each update can only decrease the objective, and each needs one pass over the nonzeros.
 Curtis and Reid instead solve the normal equations of the problem by conjugate gradients, which converges faster but needs more code for the same fixed point.
 On badly scaled matrices, 20 rounds of the alternating method may stop short of the minimum, which only makes the scaling less thorough: Ruiz and Pock–Chambolle still follow it.
 See also [`CoolPDLP.curtis_reid_preconditioner`](@ref) and
 
 > Curtis, A. R., and J. K. Reid. "On the automatic scaling of matrices for Gaussian elimination." *IMA Journal of Applied Mathematics* 10.1 (1972): 118–124. [doi:10.1093/imamat/10.1.118](https://doi.org/10.1093/imamat/10.1.118)
-
-Factors are clamped to $[10^{-20}, 10^{20}]$.
 
 ### Composition
 
@@ -237,7 +236,7 @@ Multiplying the objective by $\gamma > 0$ does not change the minimizers.
 The dual multipliers $y$ of $\ell_c \leq Ax \leq u_c$ scale with the objective and do not depend on $\beta$, so they become $y' = \gamma y$, and the reduced costs $c - A^\top y$ become $\gamma (c - A^\top y)$.
 A primal-dual solution $(x, y)$ of the preconditioned problem is thus $(x', y') = (\beta x, \gamma y)$ of the rescaled one, and the solver returns $(x' / \beta, y' / \gamma)$.
 
-Both bounds and objective end up with norms below $1$, which balances the primal and dual steps across instances without touching $A$.
+The constraint bounds and the objective end up with norms below $1$ (the variable bounds, which are not part of $b$, are scaled by $\beta$ too but may stay large), which balances the primal and dual steps across instances without touching $A$.
 The rescaling is kept apart from the diagonal preconditioner $(D_1, D_2)$ for two reasons:
 
 - The bound part alone could be written as $D_1 = \beta I$ and $D_2 = \beta^{-1} I$, which leave $A$ unchanged, but the objective factor $\gamma$ is not a change of variables. It multiplies the whole objective and therefore the duals.
@@ -272,11 +271,11 @@ Applegate et al. show that the differences $z^{k+1} - z^k$ then converge to a ve
 
 > Applegate, David, Mateo Díaz, Haihao Lu, and Miles Lubin. "Infeasibility detection with primal-dual hybrid gradient for large-scale linear programming." *SIAM Journal on Optimization* 34.1 (2024): 459–484. [arXiv:2102.04592](https://arxiv.org/abs/2102.04592)
 
-A ray is a direction, so its length does not matter: $z^k / k$ and $z^k - z^0$ give the same candidate, and so do $\bar{z}^k / k$ and $\bar{z}^k - z^0$.
+A ray is a direction, so its length does not matter and the $1/k$ normalization can be dropped. The candidates are not identical, though: $z^k / k$ and $(z^k - z^0) / k$ differ by $z^0 / k$, so they only share their limit $v$ (and likewise for the averages).
 At every termination check, CoolPDLP tests two candidates, which only reuse iterates the algorithm already stores:
 
 - the difference of iterates $z^{k} - z^{k-1}$ (the last step), for both PDHG and PDLP;
-- the normalized iterate: $z^k$ itself for PDHG, which starts from $z^0$, and the displacement $z^k - z^{\text{restart}}$ since the last restart for PDLP, since a restart moves the iterate and the displacement since the start would mix several restart cycles.
+- the normalized iterate, unnormalized: $z^k$ itself for PDHG, and the displacement $z^k - z^{\text{restart}}$ since the last restart for PDLP, since a restart moves the iterate and the displacement since the start would mix several restart cycles.
 
 The normalized average is not tested, since the average is reset at every restart of PDLP.
 Each candidate is first projected onto the sign conditions of a ray below, then its error is measured on the original problem.

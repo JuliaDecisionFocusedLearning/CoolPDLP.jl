@@ -274,4 +274,3 @@ function export_certificate!(stats::ConvergenceStats, infeas::InfeasibilityWorks
     @. stats.ray.y = D1.diag * infeas.ray.y
     return nothing
 end
-

@@ -138,7 +138,8 @@ end
 
 Total number of products by `A` or `Aᵀ` made by the solver: two per KKT pass and per KKT pass
 of the infeasibility checks (`stats.ray_passes`), plus `stats.extra_products`, which counts every
-other product (initial KKT errors, termination and restart checks). It is comparable across
+other product (initial KKT errors, termination and restart checks, including the fixed-point
+residuals of the Halpern methods). It is comparable across
 algorithms, whereas `kkt_passes` leaves out the work that differs between them. For an instance
 of a batch, the last two terms are those of the whole batch, which counts on until every
 instance has terminated.
@@ -230,7 +231,9 @@ Return the convergence stats of the `i`-th instance of a batch.
 
 Its termination status is the one this instance reached on its own (optimal or certified
 infeasible) if any, and that of the whole batch otherwise (e.g. a time limit). Its number of KKT
-passes is the one at which it terminated: the instance was frozen from then on.
+passes is the one at which it terminated: the instance was frozen from then on. Its number of
+ray passes is that of the whole batch, since the infeasibility checks run on every instance at
+once.
 """
 function instance(stats::ConvergenceStats, i::Int)
     code_i = instance_num(stats.instance_status_code, i)
