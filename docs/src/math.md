@@ -266,11 +266,11 @@ Applegate et al. show that the differences $z^{k+1} - z^k$ then converge to a ve
 
 > Applegate, David, Mateo Díaz, Haihao Lu, and Miles Lubin. "Infeasibility detection with primal-dual hybrid gradient for large-scale linear programming." *SIAM Journal on Optimization* 34.1 (2024): 459–484. [arXiv:2102.04592](https://arxiv.org/abs/2102.04592)
 
-A ray is a direction, so its length does not matter: $z^k / k$ and $z^k - z^0$ give the same candidate, and so do $\bar{z}^k / k$ and $\bar{z}^k - z^0$.
+A ray is a direction, so its length does not matter and the $1/k$ normalization can be dropped. The candidates are not identical, though: $z^k / k$ and $(z^k - z^0) / k$ differ by $z^0 / k$, so they only share their limit $v$ (and likewise for the averages).
 At every termination check, CoolPDLP tests two candidates, which only reuse iterates the algorithm already stores:
 
 - the difference of iterates $z^{k} - z^{k-1}$ (the last step), for both PDHG and PDLP;
-- the normalized iterate: $z^k$ itself for PDHG, which starts from $z^0$, and the displacement $z^k - z^{\text{restart}}$ since the last restart for PDLP, since a restart moves the iterate and the displacement since the start would mix several restart cycles.
+- the normalized iterate, unnormalized: $z^k$ itself for PDHG, and the displacement $z^k - z^{\text{restart}}$ since the last restart for PDLP, since a restart moves the iterate and the displacement since the start would mix several restart cycles.
 
 The normalized average is not tested, since the average is reset at every restart of PDLP.
 Each candidate is first projected onto the sign conditions of a ray below, then its error is measured on the original problem.
