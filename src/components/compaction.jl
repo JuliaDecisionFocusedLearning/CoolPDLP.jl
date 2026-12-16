@@ -332,6 +332,8 @@ function maybe_compact!(state::AbstractState, milp::MILP, algo::Algorithm, prog,
     return maybe_compact!(algo.generic.batch_compaction, state, milp, algo, prog, must_terminate)
 end
 maybe_compact!(::NoCompaction, ::AbstractState, ::MILP, ::Algorithm, prog, must_terminate) = must_terminate
+# under Reactant, `must_terminate` is a traced `Bool` rather than a `Bool`: a compiled solve
+# never compacts, since its batch size is fixed when it is compiled
 maybe_compact!(::CompactBatch, ::AbstractState, ::MILP, ::Algorithm, prog, must_terminate) = must_terminate
 function maybe_compact!(compaction::CompactBatch, state::AbstractState, milp::MILP, algo::Algorithm, prog, must_terminate::Bool)
     (must_terminate || within_compile()) && return must_terminate
