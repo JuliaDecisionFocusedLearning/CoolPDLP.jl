@@ -115,8 +115,8 @@ save_last!(::PDHGState, ::Nothing) = nothing
 """
     ray_candidates(state)
 
-For PDHG, the candidate directions are the last step and the current iterate itself (the
-displacement since the starting point, up to a constant).
+For PDHG, the candidate directions are the last step and the current iterate itself, whose
+direction tends to that of the normalized iterate `zᵏ / k` of Applegate et al.
 """
 ray_candidates(state::PDHGState) = ((state.sol, state.sol_last), (state.sol, nothing))
 

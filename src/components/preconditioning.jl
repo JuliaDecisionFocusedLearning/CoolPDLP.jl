@@ -172,6 +172,8 @@ const SCALING_FACTOR_BOUNDS = (1.0e-20, 1.0e20)
 
 Curtis-Reid least-squares scaling by `iterations` rounds of block coordinate descent (see the
 math page of the documentation): the scaled matrix is `Diagonal(exp.(r)) * A * Diagonal(exp.(s))`.
+It reads the entries column by column, so `A` and `At` must be `SparseMatrixCSC`s, as in
+[`preprocess`](@ref), which preconditions on the CPU.
 
 Reference: A. R. Curtis and J. K. Reid, "On the automatic scaling of matrices for Gaussian
 elimination", IMA Journal of Applied Mathematics 10 (1972), 118–124.
@@ -340,13 +342,12 @@ function rescale_bounds_objective(milp::MILP, sol::PrimalDualSolution, ::BoundOb
 end
 
 """
-    unrescale_bounds_objective(sol, milp, rescaling)
+    unrescale_bounds_objective(sol, milp)
 
-Undo [`rescale_bounds_objective`](@ref) on a solution `sol` of the rescaled `milp`.
+Undo [`rescale_bounds_objective`](@ref) on a solution `sol` of the rescaled `milp`, with the
+factors stored in `milp` (both one if it was not rescaled).
 """
-unrescale_bounds_objective(sol::PrimalDualSolution, ::MILP, ::NoRescaling) = sol
-
-function unrescale_bounds_objective(sol::PrimalDualSolution, milp::MILP, ::BoundObjectiveRescaling)
+function unrescale_bounds_objective(sol::PrimalDualSolution, milp::MILP)
     (; bound_scale, obj_scale) = milp
     return PrimalDualSolution(sol.x ./ transpose(bound_scale), sol.y ./ transpose(obj_scale))
 end

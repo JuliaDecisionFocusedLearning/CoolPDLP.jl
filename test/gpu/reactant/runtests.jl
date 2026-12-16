@@ -254,8 +254,10 @@ sol_batch = PrimalDualSolution(milp_batch)
     @testset "One column per instance" begin
         @test size(unwrap(state_r.sol.x)) == (nbvar(milp_batch), NBATCH)
         @test size(unwrap(state_r.sol.y)) == (nbcons(milp_batch), NBATCH)
-        # guard against a vacuous comparison: the instances must not all be the same problem
-        @test allunique(unwrap(state_r.stats.err.primal))
+        # guard against a vacuous comparison: the instances must not all be the same problem. They
+        # only differ by the scale of their objective, which the objective rescaling nearly cancels
+        # in the primal iterates, so compare the duals, which scale with the objective.
+        @test allunique(eachcol(unwrap(state_r.sol.y)))
     end
 
     test_agreement(state, state_r; rtol)

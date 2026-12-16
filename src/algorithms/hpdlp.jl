@@ -7,9 +7,8 @@ Programming", 2025, [arXiv:2507.14051](https://arxiv.org/abs/2507.14051).
 
 Its defaults are: step size `0.998 / ‖A‖₂` (as in the paper), reflection coefficient `1`,
 restarts on the fixed-point residual with decays `0.2` (sufficient), `0.5` (necessary) and
-`0.36` (artificial), PID primal weight control, a check every `200` iterations and
-`curtis_reid_iter = 20` Curtis-Reid iterations, which save KKT passes on Netlib.
-`bound_objective_rescaling` stays off: it costs about 15 % more KKT passes on a Netlib sample
+`0.36` (artificial), PID primal weight control and a check every `200` iterations, with the
+package's default preconditioning. `bound_objective_rescaling` stays off: it costs about 15 % more KKT passes on a Netlib sample
 at `1e-6`.
 
 The reflected step is `γ (2T(z) - z) + (1 - γ) z`, so `reflection_coefficient = 1` is the fully
@@ -32,7 +31,6 @@ function (::Type{HPDLP})(args...; kwargs...)
         invnorm_scaling = 0.998,
         necessary_decay = 0.5,
         check_every = 200,
-        curtis_reid_iter = 20,
         bound_multiplier = ActiveBounds(),
         bound_objective_rescaling = NoRescaling(),
         kwargs...
