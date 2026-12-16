@@ -365,8 +365,8 @@ The method is that of [Chen, Sun, Yuan, Zhang & Zhao (2025)](https://doi.org/10.
 | $\sigma_0$ | 1 | $\|b\|/\|c\|$ of the scaled problem |
 | $\sigma$ update | $\|\Delta x\|/(\|\Delta y\|\sqrt\lambda)$ | blended in log space with the $\sigma$ of the best residual, plus a correction near $10^{-9}$ |
 | first check | rule-based | always restarts |
-| preconditioning | Ruiz 10 + Pock-Chambolle + $b, c$ scaling | Curtis-Reid 20, then the same |
-| termination | every 150 steps | every 150 steps |
+| preconditioning | Ruiz 10 + Pock-Chambolle + $b, c$ scaling | Curtis-Reid 20, then the same, with `BoundObjectiveRescaling()` for the $b, c$ scaling |
+| termination | every 150 steps | same |
 | dual residual | | uses $\bar z$ of the splitting |
 | infeasibility | none | ray certificates |
 
