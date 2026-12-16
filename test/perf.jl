@@ -33,7 +33,7 @@ function run_iterations!(state, milp, algo, n)
         save_last!(state)
         step!(state, milp)
         termination_check!(state, milp, algo)
-        restart_check!(state, milp, algo) && restart!(state, algo)
+        restart_check!(state, milp, algo) && restart!(state, milp, algo)
     end
     return nothing
 end
@@ -49,6 +49,19 @@ end
 
     algo = PDLP(; record_error_history = false)
     @testset "batch size $(nbinstances(milp))" for milp in (milps[1], milp_batch)
+        state = initialize(milp, PrimalDualSolution(milp), algo; starting_time = time())
+        @test iteration_allocations(state, milp, algo) == 0
+    end
+    @testset "$(nameof(typeof(p)))" for p in (
+            CountingLP(milps[1]), CountingLP(milp_batch), random_equality_lp(Xoshiro(0), 20, 30),
+        )
+        state = initialize(p, PrimalDualSolution(p), algo; starting_time = time())
+        @test iteration_allocations(state, p, algo) == 0
+    end
+
+    algo = PDLP(Float32; kkt_type = Float64, record_error_history = false)
+    @testset "Float64 KKT errors, batch size $(nbinstances(milp))" for milp in (milps[1], milp_batch)
+        milp = CoolPDLP.set_eltype(Float32, milp)
         state = initialize(milp, PrimalDualSolution(milp), algo; starting_time = time())
         @test iteration_allocations(state, milp, algo) == 0
     end

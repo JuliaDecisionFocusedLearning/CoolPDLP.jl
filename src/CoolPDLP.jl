@@ -35,6 +35,7 @@ include("public.jl")
     include("utils/test.jl")
     include("utils/batching.jl")
 
+    include("problems/abstract.jl")
     include("problems/milp.jl")
     include("problems/solution.jl")
     include("problems/modify.jl")
@@ -59,13 +60,30 @@ include("public.jl")
 end
 
 include("MOI_wrapper.jl")
+# returns a report built from whatever the methods of a problem type return
+include("problems/check.jl")
 
 @public sametype_transpose
 
 export GPUSparseMatrixCOO, GPUSparseMatrixCSR, GPUSparseMatrixELL
 
-export MILP, nbvar, nbvar_int, nbvar_cont, nbcons, nbcons_eq, nbcons_ineq
+export AbstractMILP, MILP, nbvar, nbvar_int, nbvar_cont, nbcons, nbcons_eq, nbcons_ineq
 export instance, nbinstances, isbatched
+@public objective_vector, objective_constant, variable_lower, variable_upper
+@public constraint_lower, constraint_upper
+@public row_scaling, column_scaling, bound_scaling, objective_scaling
+@public mul_A!, mul_At!
+@public pdhg_update!, primal_update!, dual_update!, kkt_errors!
+@public primal_residual!, dual_residual!, constraint_bound_norm!!, objective_norm!!
+@public primal_objective!!, dual_objective!!
+@public averaged_pdhg_update!, halpern_pdhg_update!
+@public Scratch, StepSizes, StepSizeParameters, BatchedNumber
+@public dual_update, reduced_cost_rule, proj_multiplier, proj_multiplier_active
+@public safeprod_left, positive_part, negative_part, combine
+@public colnorm!!, colsum!!, masked_broadcast!, masked_copyto!, power_method_norm!
+@public operator_norm, primal_weight_init, primal_step_norm!!, dual_step_norm!!
+@public original_solution, perform_conversion, require_default_preprocessing
+@public check_problem_interface, InterfaceReport, InterfaceCheck, passed
 export PrimalDualSolution
 
 export preprocess, initialize, solve, solve!

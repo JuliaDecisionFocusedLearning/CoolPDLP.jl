@@ -191,7 +191,7 @@ end
 
 
 function initialize(
-        milp::MILP{T},
+        milp::AbstractMILP{T},
         sol::PrimalDualSolution{T, V},
         algo::Algorithm{HPDLP};
         starting_time::Float64
@@ -207,10 +207,11 @@ function initialize(
     ω = batched_expand(sol.x, ω_init)
     η = batched_expand(sol.x, fixed_stepsize(milp, algo.step_size))
     step_sizes = StepSizes(; η, ω)
-    scratch = Scratch(sol)
+    K = algo.generic.kkt_type
+    scratch = Scratch(K, sol, milp)
     halpern = HalpernStats(sol, ω)
     # the error history is seeded with the starting point, so its errors must be filled already
-    err = KKTErrors(sol)
+    err = KKTErrors(K, sol)
     kkt_errors!(err, scratch, sol, milp, termination_rule(algo)...)
     # the initial KKT errors cost one product by `A` and one by `Aᵀ`
     stats = ConvergenceStats(
@@ -232,7 +233,7 @@ the restart decision), then checks termination and restarts the instances which 
 """
 function solve!(
         state::HPDLPState,
-        milp::MILP,
+        milp::AbstractMILP,
         algo::Algorithm{HPDLP}
     )
     check_every = algo.generic.check_every
@@ -255,7 +256,7 @@ to stop (see [`solve!`](@ref)).
 """
 function check_pass!(
         state::HPDLPState,
-        milp::MILP,
+        milp::AbstractMILP,
         algo::Algorithm{HPDLP},
         prog = NoProgress()
     )
@@ -294,12 +295,14 @@ Apply one reflected Halpern step
     z ← (k+1)/(k+2) * (γ (2T(z) - z) + (1 - γ) z) + 1/(k+2) * z⁰
 
 where `T` is the PDHG operator, `k` the number of steps since the last restart and `z⁰` the
-anchor. `T(z)` is kept in `state.sol`. With `Val(true)`, the fixed-point residual
-`‖z - T(z)‖_P` is also stored in `state.halpern.fpe`.
+anchor. With `Val(true)`, `T(z)` is kept in `state.sol` and the fixed-point residual
+`‖z - T(z)‖_P` is stored in `state.halpern.fpe`: the termination check and the restart read
+both. With `Val(false)`, the step is [`halpern_pdhg_update!`](@ref), after which the active
+instances of `state.sol` hold no specified value.
 """
 function step!(
         state::HPDLPState{T},
-        milp::MILP{T},
+        milp::AbstractMILP{T},
         algo::Algorithm{HPDLP},
         ::Val{fixed_point_error},
     ) where {T, fixed_point_error}
@@ -307,19 +310,71 @@ function step!(
     γ = algo.specific.reflection_coefficient
     # a frozen instance keeps `T(z)` and `z` as they were when it terminated
     active = active_mask(state.stats)
-    masked_copy!(sol, active, z)
-    pdhg_update!(sol, scratch, step_sizes, milp, active)
     if fixed_point_error
+        masked_copy!(sol, active, z)
+        pdhg_update!(sol, scratch, step_sizes, milp, active)
         halpern.fpe = fixed_point_error!!(halpern.fpe, scratch, z, sol, milp, step_sizes)
         state.stats.extra_products += 1
+        halpern_combination!(z, sol, z_anchor, scratch, halpern.inner, γ, active)
+    else
+        halpern_pdhg_update!(
+            z, sol, z_anchor, scratch, step_sizes, halpern.inner, γ, milp, active,
+        )
     end
-    w = batched_apply!!(k -> (k + 1) / (k + 2), scratch.b1, halpern.inner)
-    halpern_combine!(z.x, w, γ, sol.x, z_anchor.x, active)
-    halpern_combine!(z.y, w, γ, sol.y, z_anchor.y, active)
     halpern.inner = masked_apply!!(k -> k + 1, halpern.inner, active, halpern.inner)
     halpern.total += 1
     state.stats.kkt_passes += 1
     return nothing
+end
+
+"""
+    halpern_pdhg_update!(z, sol, z_anchor, scratch, step_sizes, inner, γ, milp, active)
+
+Apply one reflected Halpern step to `z`, in place, for the instances flagged in `active` only:
+
+    z = w * (γ * (2T(z) - z) + (1 - γ) * z) + (1 - w) * z_anchor,   w = (inner + 1) / (inner + 2)
+
+where `T` is the PDHG update of [`pdhg_update!`](@ref) with the step sizes `step_sizes`, `inner`
+is the number of steps since the last restart (one per instance of a batch) and `γ` the
+reflection coefficient. This is the whole of what a step of [`HPDLP`](@ref) does to the iterates
+when it does not evaluate the fixed-point residual.
+
+`sol` is work space shaped like `z`: the method for any [`AbstractMILP`](@ref) copies `z` into
+it, calls [`pdhg_update!`](@ref) on it and combines the result with `z` and `z_anchor`, one
+pass over each. A problem type can specialize it to compute `T(z)` and the combination in the
+same pass, without writing `T(z)` anywhere. A method may overwrite every field of `scratch` and
+the active instances of `sol`, must leave `z_anchor` and `step_sizes` as they are, and must
+leave the columns of the inactive instances of `z` and `sol` unchanged.
+
+The steps that evaluate the fixed-point residual (two per check, see [`solve!`](@ref)) call
+[`pdhg_update!`](@ref) instead, so a specialized method must give the same `z` as the method
+for any [`AbstractMILP`](@ref) does with the `pdhg_update!` of the problem type.
+"""
+function halpern_pdhg_update!(
+        z::PrimalDualSolution, sol::PrimalDualSolution, z_anchor::PrimalDualSolution,
+        scratch::Scratch, step_sizes::StepSizes, inner::BatchedNumber, γ::Number,
+        milp::AbstractMILP, active,
+    )
+    masked_copy!(sol, active, z)
+    pdhg_update!(sol, scratch, step_sizes, milp, active)
+    return halpern_combination!(z, sol, z_anchor, scratch, inner, γ, active)
+end
+
+"""
+    halpern_combination!(z, Tz, z_anchor, scratch, inner, γ, active)
+
+Combine `z`, its PDHG image `Tz` and the anchor into the next Halpern iterate, written into `z`
+for the instances flagged in `active` (see [`halpern_pdhg_update!`](@ref) for the formula). The
+weights are formed in `scratch.b1`.
+"""
+function halpern_combination!(
+        z::PrimalDualSolution, Tz::PrimalDualSolution, z_anchor::PrimalDualSolution,
+        scratch::Scratch, inner::BatchedNumber, γ::Number, active,
+    )
+    w = batched_apply!!(k -> (k + 1) / (k + 2), scratch.b1, inner)
+    halpern_combine!(z.x, w, γ, Tz.x, z_anchor.x, active)
+    halpern_combine!(z.y, w, γ, Tz.y, z_anchor.y, active)
+    return z
 end
 
 function halpern_combine!(
@@ -343,19 +398,21 @@ by the step size `η`, column by column, into `dest`:
 
 PDHG is a proximal point step in the metric `[I/τ  Aᵀ; A  I/σ]` (with the sign convention of `y`
 in this package). The square is clamped below so that rounding cannot make it negative.
+
+`‖Δx‖` and `‖Δy‖` are measured by [`primal_step_norm!!`](@ref) and [`dual_step_norm!!`](@ref),
+and `Aᵀ Δy` comes from [`mul_At!`](@ref).
 """
 function fixed_point_error!!(
         dest::BatchedNumber, scratch::Scratch,
         z::PrimalDualSolution, Tz::PrimalDualSolution,
-        milp::MILP, step_sizes::StepSizes,
+        milp::AbstractMILP, step_sizes::StepSizes,
     )
-    (; At) = milp
     (; η, ω) = step_sizes
     Δx = @. scratch.x = z.x - Tz.x
     Δy = @. scratch.y = z.y - Tz.y
-    At_Δy = mul!(scratch.z, At, Δy)
-    Δx_norm = colnorm!!(scratch.b1, Δx)
-    Δy_norm = colnorm!!(scratch.b2, Δy)
+    At_Δy = mul_At!(scratch.z, milp, Δy)
+    Δx_norm = primal_step_norm!!(scratch.b1, Δx, milp)
+    Δy_norm = dual_step_norm!!(scratch.b2, Δy, milp)
     dest = batched_apply!!(dest, Δx_norm, Δy_norm, ω) do a, b, w
         w * a^2 + b^2 / w
     end
@@ -429,10 +486,10 @@ the PID controller, then move both their iterate and their anchor to `T(z)`.
 
 The other instances are left untouched, since every update is masked column by column.
 """
-function restart!(state::HPDLPState{T}, milp::MILP, algo::Algorithm{HPDLP}) where {T}
+function restart!(state::HPDLPState{T}, milp::AbstractMILP, algo::Algorithm{HPDLP}) where {T}
     (; sol, z, z_anchor, step_sizes, scratch, halpern, stats) = state
     (; restart) = halpern
-    pid_update!(halpern, step_sizes, scratch, sol, z_anchor, stats.err, algo.specific)
+    pid_update!(halpern, step_sizes, scratch, sol, z_anchor, stats.err, milp, algo.specific)
     batched_select!(z_anchor, restart, sol)
     batched_select!(z, restart, sol)
     halpern.inner = batched_apply!!(halpern.inner, restart, halpern.inner) do r, k
@@ -448,24 +505,25 @@ function restart!(state::HPDLPState{T}, milp::MILP, algo::Algorithm{HPDLP}) wher
 end
 
 """
-    pid_update!(halpern, step_sizes, scratch, sol, z_anchor, err, params)
+    pid_update!(halpern, step_sizes, scratch, sol, z_anchor, err, milp, params)
 
 PID control of the primal weight in log space, for the instances which restart.
 
 The error is `log(‖Δy‖ / (ω ‖Δx‖))` between the new restart point `sol` and the previous
-anchor. When the distances or the ratio of relative residuals are degenerate, the weight falls
-back to the one which balanced the residuals best so far and the controller is reset.
+anchor, in the norms of [`primal_step_norm!!`](@ref) and [`dual_step_norm!!`](@ref). When the
+distances or the ratio of relative residuals are degenerate, the weight falls back to the one
+which balanced the residuals best so far and the controller is reset.
 """
 function pid_update!(
         halpern::HalpernStats, step_sizes::StepSizes, scratch::Scratch,
         sol::PrimalDualSolution, z_anchor::PrimalDualSolution, err::KKTErrors,
-        params::HalpernParameters,
+        milp::AbstractMILP, params::HalpernParameters,
     )
     (; restart) = halpern
     (; pid_kp, pid_ki, pid_kd, pid_integral_discount) = params
     (; primal, primal_scale, dual, dual_scale) = err
-    Δx = colnorm!!(scratch.b1, @. scratch.x = sol.x - z_anchor.x)
-    Δy = colnorm!!(scratch.b2, @. scratch.y = sol.y - z_anchor.y)
+    Δx = primal_step_norm!!(scratch.b1, (@. scratch.x = sol.x - z_anchor.x), milp)
+    Δy = dual_step_norm!!(scratch.b2, (@. scratch.y = sol.y - z_anchor.y), milp)
 
     # the logarithms are guarded so that a degenerate instance gives a finite, unused value
     safelog(a) = log(ifelse(a > zero(a), a, one(a)))
@@ -516,7 +574,7 @@ function pid_update!(
     halpern.best_gap = batched_apply!!(
         halpern.best_gap, restart, primal, primal_scale, dual, dual_scale, halpern.best_gap,
     ) do r, p, ps, d, ds, gap
-        ifelse(r & (balance(p, ps, d, ds) < gap), balance(p, ps, d, ds), gap)
+        ifelse(r & (balance(p, ps, d, ds) < gap), oftype(gap, balance(p, ps, d, ds)), gap)
     end
     return nothing
 end

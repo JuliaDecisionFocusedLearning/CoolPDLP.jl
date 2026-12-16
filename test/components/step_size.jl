@@ -31,7 +31,7 @@ end
         ω = copy(state.step_sizes.ω)
         # the candidate sits exactly on the restart point, so there is nothing to learn from it
         updated = primal_weight_update!!(
-            state.scratch, state.step_sizes, state.sol, state.sol, algo.step_size
+            state.scratch, state.step_sizes, state.sol, state.sol, milp, algo.step_size
         )
         @test updated == ω
     end

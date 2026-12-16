@@ -45,7 +45,9 @@ end
 
 Compute the value of the objective of `milp` at solution vector `x`, constant included.
 """
-objective_value(x, milp::MILP) = coldot(x, milp.c) .+ milp.c0
+function objective_value(x, milp::AbstractMILP)
+    return coldot(x, objective_vector(milp)) .+ objective_constant(milp)
+end
 
 """
     PrimalDualSolution
@@ -158,13 +160,24 @@ end
     PrimalDualSolution(milp)
 
 Build the zero solution of `milp`, with one column per instance if `milp` is batched.
+
+The arrays are allocated like [`variable_lower`](@ref) and [`constraint_lower`](@ref), which
+must therefore be arrays: a problem type whose bounds are numbers defines its own method.
 """
-function PrimalDualSolution(milp::MILP)
+function PrimalDualSolution(milp::AbstractMILP)
     batched = Val(isbatched(milp))
     nbinst = nbinstances(milp)
+    lv, lc = variable_lower(milp), constraint_lower(milp)
+    if !(lv isa AbstractVecOrMat && lc isa AbstractVecOrMat)
+        throw(
+            ArgumentError(
+                "`PrimalDualSolution(milp)` needs array bounds to allocate the iterates like them, got $(typeof(lv)) and $(typeof(lc)): define `PrimalDualSolution(::$(nameof(typeof(milp))))` or pass a starting point to `solve`"
+            )
+        )
+    end
     return PrimalDualSolution(
-        batched_zeros(milp.lv, nbvar(milp), nbinst, batched),
-        batched_zeros(milp.lc, nbcons(milp), nbinst, batched),
+        batched_zeros(lv, nbvar(milp), nbinst, batched),
+        batched_zeros(lc, nbcons(milp), nbinst, batched),
     )
 end
 

@@ -102,6 +102,7 @@ specific_parameters(::Type{<:AbstractAlgorithmKind}, ::Type) = NoParameters()
         termination_abstol = termination_reltol,
         termination_norm = L2Norm(),
         bound_multiplier = FiniteBounds(),
+        kkt_type = T,
         max_kkt_passes = 10^5,
         time_limit = Inf,
         infeasibility_tol = sqrt(eps(T)),
@@ -117,6 +118,10 @@ The algorithm stops when, for every instance, the KKT errors meet
 (a [`TerminationNorm`](@ref)) and the bound multipliers given by `bound_multiplier` (a
 [`BoundMultiplier`](@ref)). The default `termination_abstol = termination_reltol`
 is the purely relative criterion `error / (1 + norm) ≤ termination_reltol`.
+
+The KKT errors and the two tolerances have the float type `kkt_type`: `T` by default, or a
+wider concrete type, as in `PDLP(Float32; kkt_type = Float64)` (see the math page of the
+documentation).
 
 With `infeasibility_tol`, PDHG and PDLP look for infeasibility certificates at every termination
 check, and stop with `MOI.INFEASIBLE` or
@@ -158,11 +163,14 @@ function Algorithm{A}(
         termination_abstol = termination_reltol,
         termination_norm = L2Norm(),
         bound_multiplier = FiniteBounds(),
+        kkt_type::Type{K} = _T,
         max_kkt_passes = 10^5,
         time_limit = Inf,
         infeasibility_tol = sqrt(eps(T)),
         kwargs...
-    ) where {A <: AbstractAlgorithmKind, T, Ti, M, B}
+    ) where {A <: AbstractAlgorithmKind, T, Ti, M, B, K}
+
+    check_kkt_type(K, T)
 
     conversion = ConversionParameters(
         T, Ti, M; backend,
@@ -193,10 +201,11 @@ function Algorithm{A}(
         time_limit,
         termination_norm,
         bound_multiplier,
+        kkt_type,
     )
     termination = TerminationParameters(;
-        termination_reltol = _T(termination_reltol),
-        termination_abstol = _T(termination_abstol),
+        termination_reltol = K(termination_reltol),
+        termination_abstol = K(termination_abstol),
         max_kkt_passes,
         infeasibility_tol = convert_tol(_T, infeasibility_tol),
     )
@@ -212,6 +221,25 @@ function Algorithm{A}(
         termination,
         specific,
     )
+end
+
+"""
+    check_kkt_type(K, T)
+
+Throw an `ArgumentError` unless `K` is `T` or a concrete float type representing every value of `T`.
+"""
+function check_kkt_type(::Type{K}, ::Type{T}) where {K, T}
+    K === T && return nothing
+    if !(K <: AbstractFloat && isconcretetype(K))
+        throw(ArgumentError("`kkt_type` must be a concrete float type, got $K"))
+    elseif promote_type(K, T) !== K
+        throw(
+            ArgumentError(
+                "`kkt_type = $K` cannot represent every value of the iterates' type $T: choose $T or a wider type"
+            )
+        )
+    end
+    return nothing
 end
 
 function Base.show(io::IO, algo::Algorithm{A}) where {A}
@@ -261,8 +289,73 @@ end
 
 Apply preconditioning, type conversion and device transfer to `milp_init` and `sol_init` for the algorithm defined by `algo`.
 
-Return a tuple `(milp, sol)`.
+Return a tuple `(milp, sol)`, where `milp` is the problem that [`initialize`](@ref) and
+[`solve!`](@ref) work on and `sol` the starting point in its variables.
+
+For a [`MILP`](@ref), the stages of `algo.preconditioning` scale the stored matrix, and
+`algo.conversion` sets its float, index and matrix types and its backend.
+
+For any other [`AbstractMILP`](@ref), these stages do not apply: the method checks with
+[`require_default_preprocessing`](@ref) that `algo` does not ask for them, then converts the
+problem and the starting point with [`perform_conversion`](@ref), which keeps the float type
+and moves the arrays to the backend. A problem type with a preconditioner of its own defines a
+method that builds the scaled problem and reports the scaling through [`row_scaling`](@ref),
+[`column_scaling`](@ref), [`bound_scaling`](@ref) and [`objective_scaling`](@ref) when the
+iterations run in scaled variables. Unless that method reads the preconditioning parameters of
+`algo`, it should call [`require_default_preprocessing`](@ref) too.
 """
+function preprocess(milp::AbstractMILP, sol::PrimalDualSolution, algo::Algorithm)
+    require_default_preprocessing(milp, algo)
+    return perform_conversion(milp, algo.conversion), perform_conversion(sol, algo.conversion)
+end
+
+"""
+    require_default_preprocessing(milp, algo)
+
+Throw an `ArgumentError` if `algo` was built with preconditioning parameters, an index type or
+a matrix type other than the defaults of its algorithm, and return `nothing` otherwise.
+
+These settings describe how a [`MILP`](@ref) is scaled and stored. A problem type that does not
+read them calls this function in its method of [`preprocess`](@ref), so that a setting which
+would have no effect is reported instead of ignored. The defaults are those of `A(T)` and of
+`Algorithm{A}(T)` for an `Algorithm{A}` with float type `T`, e.g. `PDLP(Float32)`.
+"""
+function require_default_preprocessing(milp::AbstractMILP, algo::Algorithm)
+    ignored = ignored_preprocessing(algo)
+    isempty(ignored) && return nothing
+    throw(
+        ArgumentError(
+            "`$(nameof(typeof(milp)))` does not use the following settings of the algorithm, which describe the preconditioning and the storage of a `MILP`: $(join(ignored, ", ")). Leave them at their defaults."
+        )
+    )
+end
+
+"""
+    ignored_preprocessing(algo)
+
+List, as strings `name = value`, the preconditioning parameters and the index and matrix types
+of `algo` that differ from the defaults of its algorithm.
+"""
+function ignored_preprocessing(algo::Algorithm{A}) where {A}
+    (; conversion, preconditioning) = algo
+    T, Ti, M = conversion_types(conversion)
+    defaults = (A(T), Algorithm{A}(T))
+    ignored = String[]
+    if !any(d -> d.preconditioning == preconditioning, defaults)
+        reference = first(defaults).preconditioning
+        for name in fieldnames(typeof(preconditioning))
+            value = getfield(preconditioning, name)
+            isequal(value, getfield(reference, name)) || push!(ignored, "$name = $value")
+        end
+    end
+    _, Ti0, M0 = conversion_types(first(defaults).conversion)
+    Ti === Ti0 || push!(ignored, "index type $Ti")
+    M === M0 || push!(ignored, "matrix type $M")
+    return ignored
+end
+
+conversion_types(::ConversionParameters{T, Ti, M}) where {T, Ti, M} = (T, Ti, M)
+
 function preprocess(
         milp_init_cpu::MILP,
         sol_init_cpu::PrimalDualSolution,
@@ -299,7 +392,7 @@ Solve the continuous relaxation of `milp` starting from solution `sol` using the
 Return a couple `(sol, stats)` where `sol` is the last solution and `stats` contains convergence information.
 """
 function solve(
-        milp_init_cpu::MILP,
+        milp_init_cpu::AbstractMILP,
         sol_init_cpu::PrimalDualSolution,
         algo::Algorithm
     )
@@ -324,8 +417,8 @@ Convert an optional tolerance to `T`, keeping `nothing` as is.
 convert_tol(::Type{T}, tol::Number) where {T} = convert(T, tol)
 convert_tol(::Type, ::Nothing) = nothing
 
-function try_solve_noconstraints!(state::AbstractState, milp::MILP, algo::Algorithm)
-    (; c, lv, uv) = milp
+function try_solve_noconstraints!(state::AbstractState, milp::AbstractMILP, algo::Algorithm)
+    c, lv, uv = objective_vector(milp), variable_lower(milp), variable_upper(milp)
     (; sol) = state
     # with no constraint rows, the box-constrained optimum can be read off `c` and the
     # bounds directly, as long as the box is feasible and bounded in the direction `c`
@@ -360,8 +453,9 @@ Such an instance is trivially infeasible, but its ray certificate would need sep
 multipliers for the lower and upper bounds, which [`infeasibility_check!`](@ref) does not have,
 so it is reported without a certificate.
 """
-function try_solve_crossed_bounds!(state::AbstractState, milp::MILP)
-    (; lv, uv, lc, uc) = milp
+function try_solve_crossed_bounds!(state::AbstractState, milp::AbstractMILP)
+    lv, uv = variable_lower(milp), variable_upper(milp)
+    lc, uc = constraint_lower(milp), constraint_upper(milp)
     (; stats) = state
     crossed = batched_any(lv .> uv) .| batched_any(lc .> uc)
     infeasible = status_code(MOI.INFEASIBLE)
@@ -377,7 +471,7 @@ function try_solve_crossed_bounds!(state::AbstractState, milp::MILP)
 end
 
 function solve(
-        milp_init_cpu::MILP,
+        milp_init_cpu::AbstractMILP,
         algo::Algorithm
     )
     sol_init_cpu = PrimalDualSolution(milp_init_cpu)
@@ -401,7 +495,7 @@ termination_rule(algo::Algorithm) = (algo.generic.termination_norm, algo.generic
 
 function termination_check!(
         state::AbstractState,
-        milp::MILP,
+        milp::AbstractMILP,
         algo::Algorithm
     )
     (; sol, scratch, stats) = state
@@ -415,7 +509,7 @@ function termination_check!(
         algo.termination.infeasibility_tol, active_mask(stats),
     )
     record_error_history!(stats, algo.generic.record_error_history)
-    return set_termination_status!!(stats, scratch.b1, algo.termination, algo.generic.time_limit)
+    return set_termination_status!!(stats, scratch.e1, algo.termination, algo.generic.time_limit)
 end
 
 """
@@ -470,8 +564,27 @@ Close the progress bar built by [`init_progress`](@ref), unless it was skipped.
 finish_progress!(prog) = finish!(prog)
 finish_progress!(::NoProgress) = nothing
 
-function get_solution(state::AbstractState, milp::MILP, algo::Algorithm)
-    rescaling = algo.preconditioning.bound_objective_rescaling
-    sol = unrescale_bounds_objective(state.sol, milp, rescaling)
+function get_solution(state::AbstractState, milp::AbstractMILP, ::Algorithm)
+    return original_solution(state.sol, milp)
+end
+
+"""
+    original_solution(sol, milp)
+
+Return the solution of the original problem that the iterate `sol` of `milp` stands for, as a
+new [`PrimalDualSolution`](@ref): `x` is multiplied by [`column_scaling`](@ref) and divided by
+[`bound_scaling`](@ref), `y` is multiplied by [`row_scaling`](@ref) and divided by
+[`objective_scaling`](@ref).
+"""
+function original_solution(sol::PrimalDualSolution, milp::AbstractMILP)
+    d1, d2 = row_scaling(milp), column_scaling(milp)
+    βr, γr = transpose(bound_scaling(milp)), transpose(objective_scaling(milp))
+    x = @. d2 * (sol.x / βr)
+    y = @. d1 * (sol.y / γr)
+    return PrimalDualSolution(x, y)
+end
+
+function original_solution(sol::PrimalDualSolution, milp::MILP)
+    sol = unrescale_bounds_objective(sol, milp, BoundObjectiveRescaling())
     return unprecondition(sol, Preconditioner(milp))
 end

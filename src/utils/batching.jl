@@ -95,7 +95,9 @@ batched_fill(like::AbstractVector, val::Number) = fill!(similar(like, typeof(val
     batched_any(cond)
 
 Whether `cond` holds anywhere, for each instance: in a vector, or in each column of a matrix.
+A `Bool` is the comparison of two numbers that stand for constant vectors.
 """
+batched_any(cond::Bool) = cond
 batched_any(cond::AbstractVector) = any(cond)
 batched_any(cond::AbstractMatrix) = vec(any(cond; dims = 1))
 

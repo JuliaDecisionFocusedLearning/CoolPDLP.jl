@@ -35,6 +35,7 @@ makedocs(;
         "Home" => "index.md",
         "tutorial.md",
         "api.md",
+        "custom_problems.md",
         "Dev docs" => [
             "math.md",
             "internals.md",

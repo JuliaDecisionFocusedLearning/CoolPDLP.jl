@@ -1,5 +1,6 @@
 using CoolPDLP
 using LinearAlgebra
+using SparseArrays: sparse
 using Test
 
 function p(y, l, u)
@@ -79,4 +80,25 @@ end
     lists = [m.match for m in eachmatch(r"\[[^\]]*\]", str_batch)]
     @test length(lists) == 3
     @test all(list -> count(==(','), list) == nbatch - 1, lists)
+end
+
+@testset "Objective constant beyond the resolution of the iterates" begin
+    # min x₁ + x₂ + 1e9  s.t.  x₁ + x₂ ≥ 1, x ≥ 0
+    milp = MILP(;
+        c = Float32[1, 1], c0 = 1.0f9, lv = Float32[0, 0], uv = Float32[Inf, Inf],
+        A = sparse(Float32[1 1]), lc = Float32[1], uc = Float32[Inf],
+    )
+    # a feasible primal-dual pair with objectives 4 + 1e9 and 0.5 + 1e9
+    sol = PrimalDualSolution(Float32[2, 2], Float32[0.5])
+    params = CoolPDLP.TerminationParameters(;
+        termination_reltol = 0.0, termination_abstol = 1.0e-3, max_kkt_passes = 10,
+        infeasibility_tol = nothing,
+    )
+    errors(K) = CoolPDLP.kkt_errors!(CoolPDLP.KKTErrors(K, sol), CoolPDLP.Scratch(K, sol), sol, milp, L2Norm())
+
+    # consecutive `Float32` values are 64 apart at 1e9: both objectives round to the constant
+    @test errors(Float32).gap == 0
+    @test CoolPDLP.termination_margin!!(0.0f0, errors(Float32), params) <= 0
+    @test errors(Float64).gap == 3.5
+    @test CoolPDLP.termination_margin!!(0.0, errors(Float64), params) > 0
 end

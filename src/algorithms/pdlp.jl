@@ -75,7 +75,7 @@ is_restart_rule(::TerminationNorm, ::BoundMultiplier) = false
 is_restart_rule(::L2Norm, ::FiniteBounds) = true
 
 function initialize(
-        milp::MILP{T},
+        milp::AbstractMILP{T},
         sol::PrimalDualSolution{T, V},
         algo::Algorithm{PDLP};
         starting_time::Float64
@@ -87,12 +87,13 @@ function initialize(
     η = batched_expand(sol.x, fixed_stepsize(milp, algo.step_size))
     ω = batched_expand(sol.x, primal_weight_init(milp, algo.step_size))
     step_sizes = StepSizes(; η, ω)
-    scratch = Scratch(sol)
+    K = algo.generic.kkt_type
+    scratch = Scratch(K, sol, milp)
     iteration = IterationCounter(0, 0, 0)
-    restart_stats = RestartStats(sol)
+    restart_stats = RestartStats(K, sol)
     # The error history is seeded with the starting point, and `restart_check!` reads the errors
     # of the restart point without recomputing them, so both must be filled already.
-    err = KKTErrors(sol)
+    err = KKTErrors(K, sol)
     kkt_errors!(err, scratch, sol, milp, L2Norm(), FiniteBounds())
     # Restarts stay in L2 with finite-bound multipliers whatever the termination settings are: PDLP's decay factors in
     # `should_restart` assume it, and the stopping test alone must not change the iterates.
@@ -112,7 +113,7 @@ end
 
 function solve!(
         state::PDLPState,
-        milp::MILP,
+        milp::AbstractMILP,
         algo::Algorithm{PDLP}
     )
     prog = init_progress("PDLP iterations:", algo.generic.show_progress)
@@ -129,7 +130,7 @@ function solve!(
         next_progress!(prog, state)
         must_terminate = termination_check!(state, milp, algo)
         @trace if !must_terminate & restart_check!(state, milp, algo)
-            restart!(state, algo)
+            restart!(state, milp, algo)
         end
     end
     export_certificate!(state.stats, state.infeas, milp)
@@ -149,25 +150,45 @@ ray_candidates(state::PDLPState) = ((state.sol, state.sol_last), (state.sol, sta
 
 function step!(
         state::PDLPState{T, V},
-        milp::MILP{T},
+        milp::AbstractMILP{T},
     ) where {T, V}
-    (; sol, step_sizes, scratch) = state
-    pdhg_update!(sol, scratch, step_sizes, milp, active_mask(state.stats))
+    (; sol, sol_avg, step_sizes, scratch) = state
+    active = active_mask(state.stats)
+    averaged_pdhg_update!(sol, sol_avg, scratch, step_sizes, milp, active)
     state.stats.kkt_passes += 1
-    update_average!(state)
+    add_stepsize!(step_sizes, active)
     add_inner!(state.iteration)
     return nothing
 end
 
-function update_average!(state::PDLPState)
-    (; sol, sol_avg, step_sizes, scratch) = state
+"""
+    averaged_pdhg_update!(sol, sol_avg, scratch, step_sizes, milp, active)
+
+Apply one PDHG update to the iterates `sol` (see [`pdhg_update!`](@ref)), then move the average
+`sol_avg` of the iterates since the last restart towards the new iterate, with weights given by
+the step size `η = step_sizes.η` and the sum `η_sum = step_sizes.η_sum` of the step sizes that
+the average holds already:
+
+    sol_avg = (η * sol + η_sum * sol_avg) / (η + η_sum)
+
+both in place, for the instances flagged in `active` only. This is the whole of what a step of
+[`PDLP`](@ref) does to the iterates.
+
+The method for any [`AbstractMILP`](@ref) calls [`pdhg_update!`](@ref) and then makes one pass
+over each of `sol_avg.x` and `sol_avg.y`. A problem type can specialize it to compute the
+update and the average in the same pass. A method may overwrite every field of `scratch`, must
+leave `step_sizes` as it is, and must leave the columns of the inactive instances unchanged.
+"""
+function averaged_pdhg_update!(
+        sol::PrimalDualSolution, sol_avg::PrimalDualSolution, scratch::Scratch,
+        step_sizes::StepSizes, milp::AbstractMILP, active,
+    )
+    pdhg_update!(sol, scratch, step_sizes, milp, active)
     (; η, η_sum) = step_sizes
-    active = active_mask(state.stats)
     weight_new = broadcast!!((a, b) -> a / (a + b), scratch.b1, η, η_sum)
     weight_avg = broadcast!!((a, b) -> b / (a + b), scratch.b2, η, η_sum)
     masked_axpby!(weight_new, sol, weight_avg, sol_avg, active)
-    add_stepsize!(step_sizes, active)
-    return nothing
+    return sol
 end
 
 """
@@ -197,7 +218,7 @@ is guarded by.
 """
 function restart_check!(
         state::PDLPState,
-        milp::MILP,
+        milp::AbstractMILP,
         algo::Algorithm{PDLP}
     )
     (;
@@ -237,22 +258,22 @@ Return `abs_err` together with both absolute errors, which live in the scratch s
 function best_error!!(
         abs_err::BatchedNumber, err1::KKTErrors, err2::KKTErrors,
         scratch::Scratch, sol1::PrimalDualSolution, sol2::PrimalDualSolution,
-        milp::MILP, ω::BatchedNumber,
+        milp::AbstractMILP, ω::BatchedNumber,
     )
-    # `kkt_errors!` writes into `scratch.b1` and `b2`, so both errors come first
+    # `kkt_errors!` writes into `scratch.e1` and `e2`, so both errors come first
     kkt_errors!(err1, scratch, sol1, milp, L2Norm(), FiniteBounds())
     kkt_errors!(err2, scratch, sol2, milp, L2Norm(), FiniteBounds())
-    abs1 = absolute!!(scratch.b1, err1, ω)
-    abs2 = absolute!!(scratch.b2, err2, ω)
+    abs1 = absolute!!(scratch.e1, err1, ω)
+    abs2 = absolute!!(scratch.e2, err2, ω)
     return broadcast!!(min, abs_err, abs1, abs2), abs1, abs2
 end
 
 """
-    restart!(state, algo)
+    restart!(state, milp, algo)
 
 Restart the PDLP iterations from the candidate selected by [`restart_check!`](@ref).
 """
-function restart!(state::PDLPState{T}, algo::Algorithm{PDLP}) where {T}
+function restart!(state::PDLPState{T}, milp::AbstractMILP, algo::Algorithm{PDLP}) where {T}
     (;
         sol, sol_avg, sol_restart,
         step_sizes, iteration, scratch, restart_stats,
@@ -268,7 +289,7 @@ function restart!(state::PDLPState{T}, algo::Algorithm{PDLP}) where {T}
     # update step sizes (must be done before losing previous restart)
     reset_stepsize!(step_sizes)
     step_sizes.ω = primal_weight_update!!(
-        scratch, step_sizes, sol, sol_restart, algo.step_size
+        scratch, step_sizes, sol, sol_restart, milp, algo.step_size
     )
     # update solutions
     zero!(sol_avg)

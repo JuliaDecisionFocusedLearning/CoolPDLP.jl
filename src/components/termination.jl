@@ -95,7 +95,8 @@ end
 $(TYPEDFIELDS)
 """
 mutable struct ConvergenceStats{
-        T <: BatchedNumber, F <: Number, I <: Number, S <: Number, C <: BatchedNumber,
+        T <: BatchedNumber, Y <: BatchedNumber,
+        F <: Number, I <: Number, S <: Number, C <: BatchedNumber,
         R <: PrimalDualSolution,
         A <: BatchedNumber,  # `Bool`s, traced as `TracedRNumber{Bool}`s
         IP <: BatchedNumber,
@@ -115,10 +116,10 @@ mutable struct ConvergenceStats{
     termination_status_code::S
     "integer code of the status reached by each instance (`MOI.OPTIMIZE_NOT_CALLED` while it is still running), see [`set_termination_status!!`](@ref)"
     instance_status_code::C
-    "error of the best primal ray (certificate of dual infeasibility) found at the last check, `Inf` if none qualifies"
-    primal_ray_error::T
-    "error of the best dual ray (certificate of primal infeasibility) found at the last check, `Inf` if none qualifies"
-    dual_ray_error::T
+    "error of the best primal ray (certificate of dual infeasibility) found at the last check, `Inf` if none qualifies; in the type of the iterates"
+    primal_ray_error::Y
+    "error of the best dual ray (certificate of primal infeasibility) found at the last check, `Inf` if none qualifies; in the type of the iterates"
+    dual_ray_error::Y
     "infeasibility certificates in the original (unscaled) space, filled at the end of `solve!`: `ray.x` is a primal ray (dual infeasibility) and `ray.y` a dual ray (primal infeasibility); zero when the detection is disabled"
     ray::R
     "history of KKT errors, indexed by number of KKT passes"
@@ -169,17 +170,17 @@ function ConvergenceStats(
         ray_passes::I = zero(kkt_passes),
         termination_status_code::S = status_code(MOI.OPTIMIZE_NOT_CALLED),
         instance_status_code::C = batched_fill(err.primal, termination_status_code),
-        primal_ray_error = batched_fill(err.primal, convert(eltype(err.primal), Inf)),
-        dual_ray_error = batched_fill(err.primal, convert(eltype(err.primal), Inf)),
+        primal_ray_error::Y = batched_fill(err.primal, convert(eltype(ray.x), Inf)),
+        dual_ray_error = batched_fill(err.primal, convert(eltype(ray.x), Inf)),
         error_history = [(kkt_passes, copy(err))],
         active = batched_fill(err.primal, true),
         instance_kkt_passes = batched_fill(err.primal, kkt_passes),
         extra_products = zero(kkt_passes),
         algorithm::X = nothing,
-    ) where {T, I, S, C, X}
+    ) where {T, Y, I, S, C, X}
     F = Base.promote_type(typeof(starting_time), typeof(time_elapsed))
     return ConvergenceStats{
-        T, F, I, S, C, typeof(ray), typeof(active), typeof(instance_kkt_passes), X,
+        T, Y, F, I, S, C, typeof(ray), typeof(active), typeof(instance_kkt_passes), X,
     }(
         err,
         starting_time,

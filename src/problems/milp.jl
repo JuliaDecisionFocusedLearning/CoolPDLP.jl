@@ -43,7 +43,7 @@ struct MILP{
         Tc <: Number,
         Sb <: BatchedNumber,
         So <: BatchedNumber,
-    }
+    } <: AbstractMILP{T}
     "objective vector"
     c::Vo
     "objective constant, of its own type parameter so that Reactant can trace it as a number"
@@ -217,11 +217,6 @@ end
 
 KernelAbstractions.get_backend(milp::MILP) = get_backend(milp.c)
 
-"""
-    nbvar(milp)
-
-Return the number of variables in `milp`.
-"""
 nbvar(milp::MILP) = size(milp.c, 1)
 
 """
@@ -238,12 +233,21 @@ Return the number of continuous variables in `milp`.
 """
 nbvar_cont(milp::MILP) = nbvar(milp) - nbvar_int(milp)
 
-"""
-    nbcons(milp)
-
-Return the number of constraints in `milp`, not including variable bounds or integrality requirements.
-"""
 nbcons(milp::MILP) = size(milp.A, 1)
+
+objective_vector(milp::MILP) = milp.c
+objective_constant(milp::MILP) = milp.c0
+variable_lower(milp::MILP) = milp.lv
+variable_upper(milp::MILP) = milp.uv
+constraint_lower(milp::MILP) = milp.lc
+constraint_upper(milp::MILP) = milp.uc
+row_scaling(milp::MILP) = milp.D1.diag
+column_scaling(milp::MILP) = milp.D2.diag
+bound_scaling(milp::MILP) = milp.bound_scale
+objective_scaling(milp::MILP) = milp.obj_scale
+
+mul_A!(out, milp::MILP, x) = mul!(out, milp.A, x)
+mul_At!(out, milp::MILP, y) = mul!(out, milp.At, y)
 
 """
     nbcons_eq(milp)
@@ -293,30 +297,6 @@ function Base.isapprox(m1::MILP, m2::MILP; kwargs...)
     )
 end
 
-"""
-    batch_sizes(c, lv, uv, lc, uc)
-
-Return the number of instances carried by each field of a [`MILP`](@ref) which can be batched, `1` meaning shared by the whole batch.
-"""
-function batch_sizes(c, lv, uv, lc, uc)
-    return (size(c, 2), size(lv, 2), size(uv, 2), size(lc, 2), size(uc, 2))
-end
-
-function nbinstances((; c, lv, uv, lc, uc)::MILP)
-    return maximum(batch_sizes(c, lv, uv, lc, uc))
-end
-
-"""
-    isbatched(milp)
-
-Return whether `milp` holds a batch of instances rather than a single one.
-
-Unlike [`nbinstances`](@ref), this only depends on the type of `milp`, so it is a constant as
-far as inference is concerned and the shape of the arrays attached to `milp` follows from it.
-"""
-function isbatched((; c, lv, uv, lc, uc)::MILP)
-    return ndims(c) > 1 || ndims(lv) > 1 || ndims(uv) > 1 || ndims(lc) > 1 || ndims(uc) > 1
-end
 function instance(milp::MILP, i::Int)
     return MILP(;
         c = instance_vec(milp.c, i),

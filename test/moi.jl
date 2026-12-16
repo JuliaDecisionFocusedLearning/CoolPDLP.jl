@@ -195,9 +195,10 @@ end
     @test JuMP.objective_value(model) ≈ 205.0 rtol = 1.0e-4
     @test JuMP.value(x) isa Float64
 
-    # model/return in Float32, solve in Float32
+    # model/return in Float32, solve in Float32 with KKT errors in Float64
     model = JuMP.GenericModel{Float32}(CoolPDLP.Optimizer{Float32})
     JuMP.set_silent(model)
+    JuMP.set_attribute(model, "kkt_type", Float64)
     JuMP.@variable(model, x >= 0.0f0)
     JuMP.@variable(model, 0.0f0 <= y <= 3.0f0)
     JuMP.@objective(model, Min, 12.0f0x + 20.0f0y)

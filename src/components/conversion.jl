@@ -39,6 +39,33 @@ function Base.show(io::IO, params::ConversionParameters{T, Ti, M}) where {T, Ti,
     return print(io, "ConversionParameters: types=($T, $Ti, $M), backend=$backend")
 end
 
+"""
+    perform_conversion(milp, params)
+    perform_conversion(sol, params)
+
+Convert a problem or a solution to the float type and the backend of `params`.
+
+For a [`MILP`](@ref), the index type and the matrix type of `params` are applied as well. For
+any other [`AbstractMILP`](@ref) they describe a stored matrix and are ignored, the float type
+must already be that of `milp`, and the arrays are moved to the backend with `Adapt.adapt`,
+which the type supports by defining `Adapt.adapt_structure`.
+"""
+function perform_conversion(
+        milp::AbstractMILP,
+        params::ConversionParameters{T, Ti, M},
+    ) where {T, Ti, M}
+    (; backend) = params
+    T0 = eltype(milp)
+    if !(T == Nothing || T == T0)
+        throw(
+            ArgumentError(
+                "the algorithm asks for values of type $T but `$(nameof(typeof(milp)))` holds $T0: build the problem with $T, or define `perform_conversion` for it"
+            )
+        )
+    end
+    return isnothing(backend) ? milp : adapt(backend, milp)
+end
+
 function perform_conversion(
         milp::MILP,
         params::ConversionParameters{T, Ti, M},

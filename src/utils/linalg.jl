@@ -70,10 +70,18 @@ path (see [`primal_weight_update!!`](@ref) and [`kkt_errors!`](@ref)). This mean
 over/underflow on badly scaled columns where `colnorm` would not; that tradeoff is intentional
 here, since the values it norms are primal-dual residuals that are not expected to approach the
 extremes of the floating-point range in practice.
+
+When the float type of `dest` is not the element type of `x`, each entry of `x` is converted to
+it before it is squared.
 """
-colnorm!!(::Number, v::AbstractVector) = norm(v)
-function colnorm!!(dest::AbstractVector, m::AbstractMatrix)
-    sum!(abs2, transpose(dest), m)
+colnorm!!(::T, v::AbstractVector{T}) where {T <: Number} = norm(v)
+function colnorm!!(::K, v::AbstractVector) where {K <: Number}
+    # `sum` is pairwise only without `init`, and then needs a first entry
+    isempty(v) && return zero(K)
+    return sqrt(sum(x -> abs2(convert(K, x)), v))
+end
+function colnorm!!(dest::AbstractVector{K}, m::AbstractMatrix) where {K}
+    sum!(x -> abs2(convert(K, x)), transpose(dest), m)
     dest .= sqrt.(dest)
     return dest
 end
@@ -125,10 +133,12 @@ struct ActiveBounds <: BoundMultiplier end
     colnorm!!(dest, x, norm::TerminationNorm)
 
 Compute the norm `norm` of `x`, or one norm per column if `x` is batched, into
-`dest`. An empty column has norm zero.
+`dest`. An empty column has norm zero. The result has the float type of `dest`.
 """
 colnorm!!(dest, x::AbstractVecOrMat, ::L2Norm) = colnorm!!(dest, x)
-colnorm!!(::Number, v::AbstractVector{T}, ::LInfNorm) where {T} = mapreduce(abs, max, v; init = zero(T))
+function colnorm!!(dest::Number, v::AbstractVector{T}, ::LInfNorm) where {T}
+    return oftype(dest, mapreduce(abs, max, v; init = zero(T)))
+end
 function colnorm!!(dest::AbstractVector, m::AbstractMatrix, ::LInfNorm)
     # the absolute values are nonnegative, so zero is a neutral starting point for `max`
     fill!(dest, zero(eltype(dest)))
@@ -148,14 +158,32 @@ coldot(a::AbstractVecOrMat, b::AbstractVecOrMat) = vec(sum(a .* b; dims = 1))
     colsum!!(dest, x)
 
 Compute the sum of `x`, or one sum per column if `x` is batched, into `dest`.
+
+The sum is accumulated in the float type of `dest`.
 """
-colsum!!(::Number, v::AbstractVector) = sum(v)
-function colsum!!(dest::AbstractVector, m::AbstractMatrix)
-    sum!(transpose(dest), m)
+colsum!!(::T, v::AbstractVector{T}) where {T <: Number} = sum(v)
+function colsum!!(::K, v::AbstractVector) where {K <: Number}
+    # `sum` is pairwise only without `init`, and then needs a first entry
+    isempty(v) && return zero(K)
+    return sum(x -> convert(K, x), v)
+end
+function colsum!!(dest::AbstractVector{K}, m::AbstractMatrix) where {K}
+    sum!(x -> convert(K, x), transpose(dest), m)
     return dest
 end
 
+"""
+    positive_part(a)
+
+Return `max(a, 0)`: the part of a multiplier `a = a⁺ - a⁻` that pairs with a lower bound.
+"""
 @inline positive_part(a::Number) = max(a, zero(a))
+
+"""
+    negative_part(a)
+
+Return `max(-a, 0)`: the part of a multiplier `a = a⁺ - a⁻` that pairs with an upper bound.
+"""
 @inline negative_part(a::Number) = -min(a, zero(a))
 
 @inline function safe(x::T) where {T <: AbstractFloat}
@@ -291,12 +319,22 @@ function spectral_norm(
         maxiter::Integer,
     )
     x0 = allocate(get_backend(K), eltype(K), size(K, 2))
+    return power_method_norm!(x0, Symmetrized(K, Kᵀ); tol, maxiter)
+end
+
+"""
+    power_method_norm!(x0, KᵀK; tol, maxiter)
+
+Return the square root of the largest eigenvalue of the symmetric positive semidefinite
+operator `KᵀK`, computed by the power method as in [`spectral_norm`](@ref). `x0` is a work
+vector of the size of the operator, which is overwritten.
+"""
+function power_method_norm!(x0::AbstractVector, KᵀK; tol::Number, maxiter::Integer)
     x0_cpu = adapt(CPU(), x0)  # StableRNGs doesn't work on GPU
     randn!(StableRNG(0), x0_cpu)
     copyto!(x0, x0_cpu)
     # normalize initial guess following the docstring of `powm!`
     x0 ./= norm(x0)
-    KᵀK = Symmetrized(K, Kᵀ)
     λ, _, powm_history = powm!(KᵀK, x0; tol, maxiter, log = true)
     # `λ` is a Rayleigh quotient of the PSD matrix `KᵀK`, so it is mathematically
     # nonnegative; `>= zero(λ)` (not `>`) so a legitimately zero spectral norm (no
