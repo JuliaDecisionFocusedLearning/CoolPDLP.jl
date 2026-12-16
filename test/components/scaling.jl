@@ -78,7 +78,7 @@ function full_scaling(milp, sol)
 end
 
 function unscale(sol, milp)
-    sol_p = CoolPDLP.unrescale_bounds_objective(sol, milp, CoolPDLP.BoundObjectiveRescaling())
+    sol_p = CoolPDLP.unrescale_bounds_objective(sol, milp)
     return CoolPDLP.unprecondition(sol_p, CoolPDLP.Preconditioner(milp))
 end
 kkt(sol, milp) = CoolPDLP.kkt_errors!(CoolPDLP.KKTErrors(sol), CoolPDLP.Scratch(sol), sol, milp, CoolPDLP.L2Norm())
@@ -165,15 +165,25 @@ end
 @testset "Batched solve with rescaling" begin
     milp = MILP(read_instance(Netlib, "afiro")[1])
     (; c, c0, lv, uv, A, At, lc, uc) = milp
+    # scaling the constraint bounds of afiro (whose variables are only bounded below by zero)
+    # scales its feasible set, so each instance gets its own β as well as its own γ
     factors = [1.0, 100.0]
-    milp_batch = MILP(; c = c .* factors', c0, lv, uv, A, At, lc, uc)
+    milp_batch = MILP(;
+        c = c .* factors', c0, lv, uv, A, At,
+        lc = lc .* reverse(factors)', uc = uc .* reverse(factors)',
+    )
     algo = PDLP(; termination_reltol = 1.0e-6, bound_objective_rescaling = CoolPDLP.BoundObjectiveRescaling())
+    milp_s, _ = CoolPDLP.preprocess(milp_batch, PrimalDualSolution(milp_batch), algo)
+    @test allunique(milp_s.bound_scale) && allunique(milp_s.obj_scale)
     sol_batch, stats = solve(milp_batch, algo)
     for i in 1:2
+        milp_i = instance(milp_batch, i)
         @test termination_status(instance(stats, i)) == MOI.OPTIMAL
-        sol_i, _ = solve(instance(milp_batch, i), algo)
-        @test objective_value(sol_batch.x[:, i], instance(milp_batch, i)) ≈
-            objective_value(sol_i.x, instance(milp_batch, i)) rtol = 1.0e-4
+        sol_i, _ = solve(milp_i, algo)
+        @test objective_value(sol_batch.x[:, i], milp_i) ≈ objective_value(sol_i.x, milp_i) rtol = 1.0e-4
+        # the returned primal and dual are those of the original instance, rescaling undone
+        sol_batch_i = PrimalDualSolution(sol_batch.x[:, i], sol_batch.y[:, i])
+        @test CoolPDLP.relative(kkt(sol_batch_i, milp_i)) <= 1.0e-5
     end
 end
 
