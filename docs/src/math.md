@@ -182,11 +182,11 @@ r_i = -\frac{1}{|J_i|} \sum_{j \in J_i} \left(\log|a_{ij}| + s_j\right), \qquad 
 ```
 
 and symmetrically for $s_j$ given $r$ over the nonzeros of column $j$.
-CoolPDLP alternates these two exact updates (block coordinate descent) for `curtis_reid_iter` rounds, 20 by default, starting from $r = s = 0$.
+CoolPDLP alternates these two exact updates (block coordinate descent) for `curtis_reid_iter` rounds, starting from $r = s = 0$. It is off by default (`curtis_reid_iter = 0`).
 Only nonzero finite entries count: a row or column without any keeps the factor $1$, and the factors are clamped to $[10^{-20}, 10^{20}]$.
-Each update can only decrease the objective, and each needs one pass over the nonzeros.
-Curtis and Reid instead solve the normal equations of the problem by conjugate gradients, which converges faster but needs more code for the same fixed point.
-On badly scaled matrices, 20 rounds of the alternating method may stop short of the minimum, which only makes the scaling less thorough: Ruiz and Pock–Chambolle still follow it.
+Each update never increases the objective, and each needs one pass over the nonzeros.
+Curtis and Reid instead solve the normal equations of the problem by conjugate gradients, which converges faster but needs more code for the same minimizer.
+On badly scaled matrices, a few rounds of the alternating method may stop short of the minimum, which only makes the scaling less thorough: Ruiz and Pock–Chambolle still follow it.
 See also [`CoolPDLP.curtis_reid_preconditioner`](@ref) and
 
 > Curtis, A. R., and J. K. Reid. "On the automatic scaling of matrices for Gaussian elimination." *IMA Journal of Applied Mathematics* 10.1 (1972): 118–124. [doi:10.1093/imamat/10.1.118](https://doi.org/10.1093/imamat/10.1.118)
@@ -207,7 +207,7 @@ D_1 = \cdots D_1^{(2)} D_1^{(1)} \qquad D_2 = D_2^{(1)} D_2^{(2)} \cdots
 
 ### Bound and objective rescaling
 
-With `bound_objective_rescaling = BoundObjectiveRescaling()` (the default; pass `NoRescaling()` to turn it off), the preconditioned problem is then rescaled by two numbers per instance, following Section 4.1 of
+With `bound_objective_rescaling = BoundObjectiveRescaling()` (the default is `NoRescaling()`, which turns it off), the preconditioned problem is then rescaled by two numbers per instance, as in the experimental setup (Section 4.1) of
 
 > Chen, Kaihuang, Defeng Sun, Yancheng Yuan, Guojun Zhang, and Xinyuan Zhao. "HPR-LP: An implementation of an HPR method for solving linear programming." [arXiv:2408.12179](https://arxiv.org/abs/2408.12179)
 
@@ -235,11 +235,12 @@ The substitution $x' = \beta x$ multiplies every constraint by $\beta > 0$, whic
 Multiplying the objective by $\gamma > 0$ does not change the minimizers.
 The dual multipliers $y$ of $\ell_c \leq Ax \leq u_c$ scale with the objective and do not depend on $\beta$, so they become $y' = \gamma y$, and the reduced costs $c - A^\top y$ become $\gamma (c - A^\top y)$.
 A primal-dual solution $(x, y)$ of the preconditioned problem is thus $(x', y') = (\beta x, \gamma y)$ of the rescaled one, and the solver returns $(x' / \beta, y' / \gamma)$.
+The primal and dual objective values are multiplied by $\beta \gamma$, which the KKT errors divide back out.
 
-The constraint bounds and the objective end up with norms below $1$ (the variable bounds, which are not part of $b$, are scaled by $\beta$ too but may stay large), which balances the primal and dual steps across instances without touching $A$.
+The constraint bounds and the objective end up with norms below $1$ (the variable bounds, which are not part of $b$, are scaled by $\beta$ too but may stay large), which puts the bounds and the objective on a scale of order one whatever their size, without touching $A$.
 The rescaling is kept apart from the diagonal preconditioner $(D_1, D_2)$ for two reasons:
 
-- The bound part alone could be written as $D_1 = \beta I$ and $D_2 = \beta^{-1} I$, which leave $A$ unchanged, but the objective factor $\gamma$ is not a change of variables. It multiplies the whole objective and therefore the duals.
+- The diagonal preconditioner $D_1 = \beta I$, $D_2 = \beta^{-1} I$ leaves $A$ unchanged and scales the bounds and $x$ by $\beta$ as above, but it also divides $c$ and $y$ by $\beta$. The rescaling is that preconditioner followed by multiplying the whole objective, and therefore the duals, by $\beta \gamma$, which no change of variables does.
 - $D_1$ and $D_2$ act on the constraint matrix, which all instances of a batch share, whereas $\beta$ and $\gamma$ differ per instance. They are stored in `bound_scale` and `obj_scale`, one entry per instance.
 
 Errors, objectives and solutions are always reported for the original problem.
@@ -348,8 +349,7 @@ This is the method of [Lu, Peng & Yang (2025)](https://arxiv.org/abs/2507.14051)
 | restart decays (suff., nec., art.) | 0.2, 0.5, 0.36 |
 | check frequency | 200 |
 | PID $(k_P, k_I, k_D, \zeta)$ | (0.99, 0.01, 0, 0.3) |
-| preconditioning | Curtis-Reid 20 + Ruiz 10 + Pock-Chambolle |
-| bound/objective rescaling | off (on costs about 15 % more passes on Netlib) |
+| preconditioning | Ruiz 10 + Pock-Chambolle ($\alpha = 1$) + bound/objective rescaling, as in the paper but without its 12 geometric-mean passes |
 | ray candidates | $T(z) - z^0$, $T(z)$ |
 
 ### HPRLP: HPR-LP
