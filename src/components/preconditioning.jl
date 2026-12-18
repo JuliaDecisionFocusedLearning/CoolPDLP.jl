@@ -1,24 +1,52 @@
 """
     Preconditioner
 
+Change of the problem into the one that the iterations solve: the diagonal scaling `D1 A D2` of
+the constraint matrix, with variables `D2⁻¹ x` and `D1⁻¹ y`, followed by the bound and objective
+rescaling, which multiplies the bounds and `x` by `β` and the objective and `y` by `γ`.
+
+The rescaling is not a diagonal scaling (see the math page of the documentation), and `β` and `γ`
+are one number per instance of a batch, whereas `D1` and `D2` are shared like the matrix, so
+they are stored apart. Without rescaling, both are one.
+
 # Fields
 
 $(TYPEDFIELDS)
 """
-struct Preconditioner{T <: Number, V <: DenseVector{T}}
+struct Preconditioner{
+        T <: Number, V <: DenseVector{T}, Sb <: BatchedNumber, So <: BatchedNumber,
+    }
     "left preconditioner"
     D1::Diagonal{T, V}
     "right preconditioner"
     D2::Diagonal{T, V}
+    "factor `β` of the bounds and of `x`, one per instance when batched"
+    bound_scale::Sb
+    "factor `γ` of the objective and of `y`, one per instance when batched"
+    obj_scale::So
 end
 
-Preconditioner(milp::MILP) = Preconditioner(milp.D1, milp.D2)
+function Preconditioner(D1::Diagonal{T}, D2::Diagonal{T}) where {T}
+    return Preconditioner(D1, D2, one(T), one(T))
+end
+
+Preconditioner(milp::MILP) = Preconditioner(milp.D1, milp.D2, milp.bound_scale, milp.obj_scale)
 
 function Base.:*(prec_out::Preconditioner, prec_in::Preconditioner)
-    return Preconditioner(prec_out.D1 * prec_in.D1, prec_in.D2 * prec_out.D2)
+    return Preconditioner(
+        prec_out.D1 * prec_in.D1, prec_in.D2 * prec_out.D2,
+        prec_out.bound_scale .* prec_in.bound_scale, prec_out.obj_scale .* prec_in.obj_scale,
+    )
 end
 
-Base.inv(prec::Preconditioner) = Preconditioner(inv(prec.D1), inv(prec.D2))
+function Base.inv(prec::Preconditioner)
+    return Preconditioner(
+        inv(prec.D1), inv(prec.D2), broadcast(inv, prec.bound_scale), broadcast(inv, prec.obj_scale),
+    )
+end
+
+# multiply each column of `x` by its per-instance factor in `s` (a number or a vector)
+scale_columns(x::AbstractVecOrMat, s::BatchedNumber) = x .* transpose(s)
 
 # Preconditioning effect
 
@@ -34,6 +62,7 @@ struct ConstraintMatrix{T <: Number, Ti <: Integer, M <: AbstractSparseMatrix{T,
     At::M
 end
 
+# the bound and objective factors leave the constraint matrix unchanged
 function precondition(cons::ConstraintMatrix, prec::Preconditioner)
     (; A, At) = cons
     (; D1, D2) = prec
@@ -44,32 +73,33 @@ end
 
 function precondition(sol::PrimalDualSolution, prec::Preconditioner)
     (; x, y) = sol
-    (; D1, D2) = prec
-    x_p = D2 \ x
-    y_p = D1 \ y
+    (; D1, D2, bound_scale, obj_scale) = prec
+    x_p = scale_columns(D2 \ x, bound_scale)
+    y_p = scale_columns(D1 \ y, obj_scale)
     return PrimalDualSolution(x_p, y_p)
 end
 
 function unprecondition(sol::PrimalDualSolution, prec::Preconditioner)
     x_p, y_p = sol.x, sol.y
-    (; D1, D2) = prec
-    x = D2 * x_p
-    y = D1 * y_p
+    (; D1, D2, bound_scale, obj_scale) = prec
+    x = D2 * (x_p ./ transpose(bound_scale))
+    y = D1 * (y_p ./ transpose(obj_scale))
     return PrimalDualSolution(x, y)
 end
 
 function precondition(milp::MILP, prec::Preconditioner)
     (;
-        c, c0, lv, uv, A, At, lc, uc, bound_scale, obj_scale,
+        c, c0, lv, uv, A, At, lc, uc,
         int_var, var_names, con_names, dataset, name, path,
     ) = milp
     (; D1, D2) = prec
+    β, γ = prec.bound_scale, prec.obj_scale
     cons = ConstraintMatrix(A, At)
     cons_p = precondition(cons, prec)
-    c_p = D2 * c
-    lv_p, uv_p = D2 \ lv, D2 \ uv
+    c_p = scale_columns(D2 * c, γ)
+    lv_p, uv_p = scale_columns(D2 \ lv, β), scale_columns(D2 \ uv, β)
     A_p, At_p = cons_p.A, cons_p.At
-    lc_p, uc_p = D1 * lc, D1 * uc
+    lc_p, uc_p = scale_columns(D1 * lc, β), scale_columns(D1 * uc, β)
     new_prec = prec * Preconditioner(milp)
     milp_p = MILP(;
         c = c_p,
@@ -82,8 +112,8 @@ function precondition(milp::MILP, prec::Preconditioner)
         uc = uc_p,
         D1 = new_prec.D1,
         D2 = new_prec.D2,
-        bound_scale,
-        obj_scale,
+        bound_scale = new_prec.bound_scale,
+        obj_scale = new_prec.obj_scale,
         int_var,
         var_names,
         con_names,
@@ -263,9 +293,16 @@ function Base.show(io::IO, params::PreconditioningParameters)
     return print(io, "PreconditioningParameters: chambolle_pock_alpha=$chambolle_pock_alpha, ruiz_iter=$ruiz_iter, curtis_reid_iter=$curtis_reid_iter, bound_objective_rescaling=$bound_objective_rescaling")
 end
 
+"""
+    pdlp_preconditioner(milp, params)
+
+Return the [`Preconditioner`](@ref) of `milp` that `params` asks for: the diagonal scaling of
+Curtis–Reid, Ruiz and Pock–Chambolle, in this order, then the bound and objective factors of
+[`bound_objective_factors`](@ref).
+"""
 function pdlp_preconditioner(milp::MILP, params::PreconditioningParameters)
     (; A, At) = milp
-    (; chambolle_pock_alpha, ruiz_iter, curtis_reid_iter) = params
+    (; chambolle_pock_alpha, ruiz_iter, curtis_reid_iter, bound_objective_rescaling) = params
     cons = ConstraintMatrix(A, At)
     prec_cr = curtis_reid_preconditioner(cons; iterations = curtis_reid_iter)
     cons = precondition(cons, prec_cr)
@@ -273,81 +310,24 @@ function pdlp_preconditioner(milp::MILP, params::PreconditioningParameters)
     cons_r = precondition(cons, prec_r)
     prec_cp = chambolle_pock_preconditioner(cons_r; alpha = chambolle_pock_alpha)
     prec = prec_cp * prec_r * prec_cr
-    return prec
+    β, γ = bound_objective_factors(milp, prec, bound_objective_rescaling)
+    return Preconditioner(prec.D1, prec.D2, β, γ)
 end
 
 """
-    bound_objective_factors(milp)
+    bound_objective_factors(milp, prec, rescaling)
 
-Return the factors `(β, γ) = (1 / (1 + ‖b‖₂), 1 / (1 + ‖c‖₂))`, with `bᵢ = combine(lcᵢ, ucᵢ)` as
-in the relative primal error, one per instance when the bounds or the objective are batched.
+Return the factors `(β, γ) = (1 / (1 + ‖b‖₂), 1 / (1 + ‖c‖₂))` of the problem that the diagonal
+scaling `prec` gives, with `bᵢ = combine(lcᵢ, ucᵢ)` as in the relative primal error, one per
+instance when the bounds or the objective are batched. Both are one with [`NoRescaling`](@ref).
 """
-function bound_objective_factors(milp::MILP{T}) where {T}
+bound_objective_factors(::MILP{T}, ::Preconditioner, ::NoRescaling) where {T} = (one(T), one(T))
+
+function bound_objective_factors(milp::MILP{T}, prec::Preconditioner, ::BoundObjectiveRescaling) where {T}
     (; c, lc, uc) = milp
-    β = inv.(one(T) .+ colnorm(combine.(lc, uc)))
-    γ = inv.(one(T) .+ colnorm(c))
+    d1, d2 = prec.D1.diag, prec.D2.diag
+    # the scaled bounds are `d1 .* lc` and `d1 .* uc`, and `combine` commutes with that factor
+    β = inv.(one(T) .+ colnorm(d1 .* combine.(lc, uc)))
+    γ = inv.(one(T) .+ colnorm(d2 .* c))
     return β, γ
-end
-
-# multiply each column of `x` by its per-instance factor in `s` (a number or a vector)
-scale_columns(x::AbstractVecOrMat, s::BatchedNumber) = x .* transpose(s)
-
-"""
-    rescale_bounds_objective(milp, β, γ)
-
-Return `milp` with bounds multiplied by `β` and objective by `γ`, factors recorded in
-`milp.bound_scale` and `milp.obj_scale`. A solution `(x, y)` of `milp` becomes `(β x, γ y)`.
-"""
-function rescale_bounds_objective(milp::MILP, β::BatchedNumber, γ::BatchedNumber)
-    (;
-        c, c0, lv, uv, A, At, lc, uc, D1, D2, bound_scale, obj_scale,
-        int_var, var_names, con_names, dataset, name, path,
-    ) = milp
-    return MILP(;
-        c = scale_columns(c, γ),
-        c0,
-        lv = scale_columns(lv, β),
-        uv = scale_columns(uv, β),
-        A,
-        At,
-        lc = scale_columns(lc, β),
-        uc = scale_columns(uc, β),
-        D1,
-        D2,
-        bound_scale = bound_scale .* β,
-        obj_scale = obj_scale .* γ,
-        int_var,
-        var_names,
-        con_names,
-        dataset,
-        name,
-        path
-    )
-end
-
-function rescale_bounds_objective(sol::PrimalDualSolution, β::BatchedNumber, γ::BatchedNumber)
-    return PrimalDualSolution(scale_columns(sol.x, β), scale_columns(sol.y, γ))
-end
-
-"""
-    rescale_bounds_objective(milp, sol, rescaling)
-
-Return `(milp, sol)` with bounds and objective rescaled as prescribed by `rescaling`.
-"""
-rescale_bounds_objective(milp::MILP, sol::PrimalDualSolution, ::NoRescaling) = milp, sol
-
-function rescale_bounds_objective(milp::MILP, sol::PrimalDualSolution, ::BoundObjectiveRescaling)
-    β, γ = bound_objective_factors(milp)
-    return rescale_bounds_objective(milp, β, γ), rescale_bounds_objective(sol, β, γ)
-end
-
-"""
-    unrescale_bounds_objective(sol, milp)
-
-Undo [`rescale_bounds_objective`](@ref) on a solution `sol` of the rescaled `milp`, with the
-factors stored in `milp` (both one if it was not rescaled).
-"""
-function unrescale_bounds_objective(sol::PrimalDualSolution, milp::MILP)
-    (; bound_scale, obj_scale) = milp
-    return PrimalDualSolution(sol.x ./ transpose(bound_scale), sol.y ./ transpose(obj_scale))
 end
