@@ -182,11 +182,11 @@ r_i = -\frac{1}{|J_i|} \sum_{j \in J_i} \left(\log|a_{ij}| + s_j\right), \qquad 
 ```
 
 and symmetrically for $s_j$ given $r$ over the nonzeros of column $j$.
-CoolPDLP alternates these two exact updates (block coordinate descent) for `curtis_reid_iter` rounds, 20 by default, starting from $r = s = 0$.
+CoolPDLP alternates these two exact updates (block coordinate descent) for `curtis_reid_iter` rounds, starting from $r = s = 0$. It is off by default (`curtis_reid_iter = 0`).
 Only nonzero finite entries count: a row or column without any keeps the factor $1$, and the factors are clamped to $[10^{-20}, 10^{20}]$.
 Each update never increases the objective, and each needs one pass over the nonzeros.
 Curtis and Reid instead solve the normal equations of the problem by conjugate gradients, which converges faster but needs more code for the same minimizer.
-On badly scaled matrices, 20 rounds of the alternating method may stop short of the minimum, which only makes the scaling less thorough: Ruiz and Pock–Chambolle still follow it.
+On badly scaled matrices, a few rounds of the alternating method may stop short of the minimum, which only makes the scaling less thorough: Ruiz and Pock–Chambolle still follow it.
 See also [`CoolPDLP.curtis_reid_preconditioner`](@ref) and
 
 > Curtis, A. R., and J. K. Reid. "On the automatic scaling of matrices for Gaussian elimination." *IMA Journal of Applied Mathematics* 10.1 (1972): 118–124. [doi:10.1093/imamat/10.1.118](https://doi.org/10.1093/imamat/10.1.118)
@@ -207,7 +207,7 @@ D_1 = \cdots D_1^{(2)} D_1^{(1)} \qquad D_2 = D_2^{(1)} D_2^{(2)} \cdots
 
 ### Bound and objective rescaling
 
-With `bound_objective_rescaling = BoundObjectiveRescaling()` (the default; pass `NoRescaling()` to turn it off), the preconditioned problem is then rescaled by two numbers per instance, as in the experimental setup (Section 4.1) of
+With `bound_objective_rescaling = BoundObjectiveRescaling()` (the default is `NoRescaling()`, which turns it off), the preconditioned problem is then rescaled by two numbers per instance, as in the experimental setup (Section 4.1) of
 
 > Chen, Kaihuang, Defeng Sun, Yancheng Yuan, Guojun Zhang, and Xinyuan Zhao. "HPR-LP: An implementation of an HPR method for solving linear programming." [arXiv:2408.12179](https://arxiv.org/abs/2408.12179)
 

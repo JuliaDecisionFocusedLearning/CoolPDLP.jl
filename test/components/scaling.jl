@@ -56,11 +56,12 @@ log_sq(A) = sum(abs2 ∘ log ∘ abs, nonzeros(A))
         @test isempty(prec_0.D1.diag) && all(==(1), prec_0.D2.diag)
     end
     @testset "Defaults" begin
-        @test PDLP().preconditioning.curtis_reid_iter == 20
-        @test CoolPDLP.Algorithm{PDLP}().preconditioning.curtis_reid_iter == 20
-        @test PDHG().preconditioning.curtis_reid_iter == 20
-        @test PDLP().preconditioning.bound_objective_rescaling isa CoolPDLP.BoundObjectiveRescaling
-        @test PDHG().preconditioning.bound_objective_rescaling isa CoolPDLP.BoundObjectiveRescaling
+        # both stages are opt-in
+        @test PDLP().preconditioning.curtis_reid_iter == 0
+        @test CoolPDLP.Algorithm{PDLP}().preconditioning.curtis_reid_iter == 0
+        @test PDHG().preconditioning.curtis_reid_iter == 0
+        @test PDLP().preconditioning.bound_objective_rescaling isa CoolPDLP.NoRescaling
+        @test PDHG().preconditioning.bound_objective_rescaling isa CoolPDLP.NoRescaling
     end
 end
 
@@ -148,8 +149,9 @@ end
         obj_highs = JuMP.objective_value(jump_model)
         sol_ref, _ = solve(milp, PDLP(; termination_reltol = 1.0e-6))
         @testset "$name $kw" for kw in [
-                (; curtis_reid_iter = 0),
-                (; bound_objective_rescaling = CoolPDLP.NoRescaling()),
+                (; curtis_reid_iter = 20),
+                (; bound_objective_rescaling = CoolPDLP.BoundObjectiveRescaling()),
+                (; curtis_reid_iter = 20, bound_objective_rescaling = CoolPDLP.BoundObjectiveRescaling()),
             ]
             sol, stats = solve(milp, PDLP(; termination_reltol = 1.0e-6, kw...))
             @test termination_status(stats) == MOI.OPTIMAL

@@ -227,7 +227,7 @@ abstract type AbstractRescaling end
 """
     NoRescaling()
 
-Leave the bounds and the objective as they are after preconditioning.
+Leave the bounds and the objective as they are after preconditioning. This is the default.
 """
 struct NoRescaling <: AbstractRescaling end
 
@@ -235,8 +235,8 @@ struct NoRescaling <: AbstractRescaling end
     BoundObjectiveRescaling()
 
 Multiply the preconditioned bounds by `β = 1 / (1 + ‖b‖₂)` and the objective by
-`γ = 1 / (1 + ‖c‖₂)`, see [`bound_objective_factors`](@ref). This is the default, as in cuPDLPx,
-cuOpt and HPR-LP.
+`γ = 1 / (1 + ‖c‖₂)`, see [`bound_objective_factors`](@ref). It is off by default here, but on
+by default in cuPDLPx, cuOpt and HPR-LP.
 """
 struct BoundObjectiveRescaling <: AbstractRescaling end
 
@@ -252,10 +252,10 @@ $(TYPEDFIELDS)
     chambolle_pock_alpha::T
     "iteration parameter in the Ruiz preconditioner"
     ruiz_iter::I
-    "number of Curtis–Reid rounds before Ruiz"
-    curtis_reid_iter::I = 20
+    "number of Curtis–Reid rounds before Ruiz (zero turns it off)"
+    curtis_reid_iter::I = 0
     "rescaling of the bounds and the objective after preconditioning"
-    bound_objective_rescaling::R = BoundObjectiveRescaling()
+    bound_objective_rescaling::R = NoRescaling()
 end
 
 function Base.show(io::IO, params::PreconditioningParameters)
