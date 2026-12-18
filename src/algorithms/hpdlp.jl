@@ -191,8 +191,8 @@ end
 """
     is_rescaled(milp)
 
-Whether the bounds or the objective of `milp` were rescaled by [`rescale_bounds_objective`](@ref),
-for at least one instance.
+Whether the [`Preconditioner`](@ref) of `milp` rescaled its bounds or its objective (see
+[`BoundObjectiveRescaling`](@ref)), for at least one instance.
 """
 is_rescaled(milp::MILP) = !(all(isone, milp.bound_scale) && all(isone, milp.obj_scale))
 
