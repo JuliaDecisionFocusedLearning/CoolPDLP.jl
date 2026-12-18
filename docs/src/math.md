@@ -186,3 +186,17 @@ The default $\epsilon_a = \epsilon_r$ gives back the purely relative criterion $
 Every quantity is that of the original problem, whatever the preconditioning.
 Restarts always compare errors in the $\ell_2$ norm.
 
+## Mixed precision
+
+With mixed precision (`Algorithm{A}(T, Ti, M, Tm)` with `Tm` other than `T`, e.g. `PDLP(Float64, Int, GPUSparseMatrixCSR, Float32)`), the solver works with a perturbed problem.
+After preconditioning, each entry of the constraint matrix is rounded to `Tm`:
+
+```math
+\hat{a}_{ij} = a_{ij} (1 + \delta_{ij}), \qquad |\delta_{ij}| \leq \epsilon(\mathtt{Tm}) / 2,
+```
+
+while $c$, the bounds and every iterate stay in `T`.
+The iterations then solve the problem with $\hat{A}$ instead of $A$, and the KKT errors that decide termination are those of this rounded problem.
+A solution with relative KKT error $\epsilon_r$ for $\hat{A}$ is one for $A$ up to an extra error of order $\epsilon(\mathtt{Tm}) \|A\| \|x\|$ in the primal residual and $\epsilon(\mathtt{Tm}) \|A\| \|y\|$ in the dual residual.
+A relative tolerance below $\epsilon(\mathtt{Tm})$ would therefore only be met for the rounded problem, so `termination_reltol` must be at least `eps(Tm)` (about $1.2 \cdot 10^{-7}$ for `Float32`), as well as `eps(T)`.
+
