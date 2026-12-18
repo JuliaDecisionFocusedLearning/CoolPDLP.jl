@@ -320,7 +320,10 @@ A solution `(x, y)` of the scaled LP is `(γb x, γc y)` for the original one, a
 the same in both.
 """
 function hsd_problem(milp::MILP{T}, sol::PrimalDualSolution{T}) where {T}
-    (; c, lv, uv, A, At, lc, uc) = milp
+    c = lp_objective(milp)
+    lv, uv = lp_variable_bounds(milp)
+    lc, uc = lp_constraint_bounds(milp)
+    A, At = lp_operators(milp)
     nb = broadcast(n -> inv(one(T) + n), colnorm(hsd_bound_norm.(lc, uc)))
     nc = broadcast(n -> inv(one(T) + n), colnorm(c))
     γb = batched_expand(sol.x, nb)
@@ -432,8 +435,8 @@ A frozen instance of a batch keeps its `r_act`, hence its errors.
 """
 function refine_kkt_errors!(state::HSDPDLPState, milp::MILP, norm::TerminationNorm)
     (; sol, Tz, hsd, scratch, stats, r_act, err_act) = state
-    (; c, At) = milp
-    At_y = mul!(scratch.x, At, sol.y)
+    c = lp_objective(milp)
+    At_y = lp_mul_At!(scratch.x, milp, sol.y)
     τr = transpose(Tz.τ)
     masked_broadcast!(active_reduced_cost, r_act, active_mask(stats), c, At_y, Tz.xy.x, hsd.lv, hsd.uv, τr)
     kkt_errors!(err_act, scratch, sol, milp, norm, GivenMultipliers(r_act))
@@ -704,6 +707,12 @@ every `HSD_NEWTON_CHECK_EVERY` iterations, and stops once every instance has con
 `HSD_NEWTON_MAXITER` iterations (rounded up to the next test). The frozen instances of a batch
 (`active` false, see `active_mask`) count as converged from the start: they keep their warm
 start, and never hold the loop up.
+
+This root, with [`box_clip`](@ref) after it, is the projection onto the box cones, so it is where
+HSDPDLP assumes that the variables and the constraints lie in boxes. Another feasible set of the
+variables would replace it (the cone of that set and its projection), along with the bound terms
+of [`certificate_regime!!`](@ref), the active-set reduced cost of [`refine_kkt_errors!`](@ref)
+and the infeasibility rays.
 """
 function boxcone_root!(
         ws::HSDWorkspace{V}, data::Union{NTuple{2}, NTuple{3}}, warm::BatchedNumber, dmin::BatchedNumber, active = true,
