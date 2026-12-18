@@ -85,11 +85,9 @@ end
 end
 
 @testset "Constraint-free problem with infeasible or unbounded box" begin
-    # this package has no dedicated infeasible/unbounded status: falling through to the
-    # general iteration loop (which no longer blows up thanks to the `fixed_stepsize` fix)
-    # is the same "no detection, just don't converge" behavior as any other bad problem,
-    # whereas silently claiming OPTIMAL from the early exit would be actively wrong
-    algo = PDLP(; max_kkt_passes = 20, show_progress = false)
+    # the early exit must not claim OPTIMAL: crossed bounds are reported right away, and an
+    # unbounded direction is certified by the general iteration loop
+    algo = PDLP(; max_kkt_passes = 10^4, show_progress = false)
 
     @testset "infeasible box (lv > uv)" begin
         milp = MILP(;
@@ -97,7 +95,7 @@ end
         )
         sol, stats = solve(milp, algo)
         @test !any(isnan, sol.x) && !any(isinf, sol.x)
-        @test termination_status(stats) != MOI.OPTIMAL
+        @test termination_status(stats) == MOI.INFEASIBLE
     end
 
     @testset "unbounded direction (c[1] > 0, lv[1] == -Inf)" begin
@@ -106,7 +104,8 @@ end
         )
         sol, stats = solve(milp, algo)
         @test !any(isnan, sol.x) && !any(isinf, sol.x)
-        @test termination_status(stats) != MOI.OPTIMAL
+        @test termination_status(stats) == MOI.DUAL_INFEASIBLE
+        @test stats.ray.x[1] * milp.c[1] < 0
     end
 
     @testset "unbounded direction (c[1] < 0, uv[1] == Inf)" begin
@@ -115,7 +114,8 @@ end
         )
         sol, stats = solve(milp, algo)
         @test !any(isnan, sol.x) && !any(isinf, sol.x)
-        @test termination_status(stats) != MOI.OPTIMAL
+        @test termination_status(stats) == MOI.DUAL_INFEASIBLE
+        @test stats.ray.x[1] * milp.c[1] < 0
     end
 end
 
@@ -134,6 +134,7 @@ end
 
         # the history is actually recorded, not left at its single seed entry
         @test length(history) > 1
+        # the passes of the infeasibility checks do not count towards the limit
         @test length(history) == 1 + div(max_kkt_passes, check_every)
 
         passes, errors = first.(history), last.(history)
@@ -181,8 +182,8 @@ end
         gap = 1.0e-3, gap_scale = 1.0,
     )
     function converged(; termination_reltol, termination_abstol = termination_reltol)
-        params = TerminationParameters(; termination_reltol, termination_abstol, max_kkt_passes = 10^9)
-        stats = ConvergenceStats(copy(err))
+        params = TerminationParameters(; termination_reltol, termination_abstol, max_kkt_passes = 10^9, infeasibility_tol = nothing)
+        stats = ConvergenceStats(copy(err); ray = PrimalDualSolution([0.0], [0.0]))
         stop = set_termination_status!!(stats, 0.0, params, Inf)
         @test stop == (termination_status(stats) == MOI.OPTIMAL)
         return stop
@@ -213,15 +214,15 @@ end
             dest, errb,
             TerminationParameters(;
                 termination_reltol = 0.0, termination_abstol = 0.1,
-                max_kkt_passes = 1,
+                max_kkt_passes = 1, infeasibility_tol = nothing,
             ),
         )
         @test margin === dest
         @test margin ≈ [0.4, -0.05]
-        stats = ConvergenceStats(errb)
+        stats = ConvergenceStats(errb; ray = PrimalDualSolution(zeros(1, 2), zeros(1, 2)))
         params = TerminationParameters(;
             termination_reltol = 0.0, termination_abstol = 0.1,
-            max_kkt_passes = 10^9,
+            max_kkt_passes = 10^9, infeasibility_tol = nothing,
         )
         # one instance is not converged yet, so the batch goes on
         @test !set_termination_status!!(stats, dest, params, Inf)
