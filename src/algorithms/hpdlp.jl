@@ -188,6 +188,14 @@ function instance(state::HPDLPState, i::Int)
 end
 
 
+"""
+    is_rescaled(milp)
+
+Whether the bounds or the objective of `milp` were rescaled by [`rescale_bounds_objective`](@ref),
+for at least one instance.
+"""
+is_rescaled(milp::MILP) = !(all(isone, milp.bound_scale) && all(isone, milp.obj_scale))
+
 function initialize(
         milp::MILP{T},
         sol::PrimalDualSolution{T, V},
@@ -196,8 +204,10 @@ function initialize(
     ) where {T, V}
     z = copy(sol)
     z_anchor = copy(sol)
-    # after bound and objective rescaling, both norms are below one, so start from ω = 1
-    ω_init = if algo.preconditioning.bound_objective_rescaling isa BoundObjectiveRescaling
+    # as in cuPDLPx, a problem whose bounds and objective were rescaled (both norms are then
+    # below one) starts from ω = 1. This reads the problem, not the setting of `algo`, which a
+    # problem built otherwise than by `preprocess` does not follow
+    ω_init = if is_rescaled(milp)
         one(T)
     else
         primal_weight_init(milp, algo.step_size)
