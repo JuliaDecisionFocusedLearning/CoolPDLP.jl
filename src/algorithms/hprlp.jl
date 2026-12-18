@@ -176,7 +176,8 @@ Initial penalty: `‖b‖ / ‖c‖` on the scaled problem, where
 `bᵢ` is the largest finite absolute bound of row `i`, or `1` if either norm is below `1e-8`.
 """
 function hprlp_initial_sigma(milp::MILP{T}) where {T}
-    (; c, lc, uc) = milp
+    c = lp_objective(milp)
+    lc, uc = lp_constraint_bounds(milp)
     b_norm = colnorm(combine.(lc, uc))
     c_norm = colnorm(c)
     tol = convert(T, 1.0e-8)
@@ -185,13 +186,22 @@ function hprlp_initial_sigma(milp::MILP{T}) where {T}
     end
 end
 
+"""
+    hprlp_lambda_estimate(milp)
+
+Estimate of the largest eigenvalue of `AAᵀ` for the initial `λ`, by
+[`hprlp_power_iteration`](@ref) on the constraint matrix of `milp`. A problem whose matrix is
+only given by its products, or whose norm is known in closed form, would provide its own.
+"""
+hprlp_lambda_estimate(milp::MILP) = hprlp_power_iteration(milp.A, milp.At)
+
 function initialize(
         milp::MILP{T},
         sol::PrimalDualSolution{T, V},
         algo::Algorithm{HPRLP};
         starting_time::Float64
     ) where {T, V}
-    λ_est = hprlp_power_iteration(milp.A, milp.At)
+    λ_est = hprlp_lambda_estimate(milp)
     # without any constraint, `λ` plays no role and any positive value will do
     λ0 = ifelse(λ_est > zero(T), convert(T, 1.01) * λ_est, one(T))
     λ = batched_expand(sol.x, λ0)
@@ -312,19 +322,17 @@ function step!(
         state::HPRLPState{T}, milp::MILP{T}, algo::Algorithm{HPRLP}, ::Val{kind},
     ) where {T, kind}
     (; sol, z, z_anchor, z_bar, step_sizes, scratch, halpern) = state
-    (; c, lv, uv, A, At, lc, uc) = milp
     (; η, ω) = step_sizes
     σ = transpose(batched_apply!!(/, scratch.b1, η, ω))
     σd = transpose(batched_apply!!(*, scratch.b2, η, ω))
 
     # a frozen instance of a batch keeps its `(x̄, ȳ)`, `z̄` and `z` (see `active_mask`)
     active = active_mask(state.stats)
-    At_y = mul!(scratch.z, At, z.y)
-    hprlp_primal_step!(sol.x, z_bar, z.x, σ, c, At_y, lv, uv, Val(kind === :last), active)
+    At_y = lp_mul_At!(scratch.z, milp, z.y)
+    hprlp_primal_step!(sol.x, z_bar, z.x, σ, At_y, milp, Val(kind === :last), active)
     x_hat = @. scratch.x = 2 * sol.x - z.x
-    A_x_hat = mul!(scratch.y, A, x_hat)
-    # `v = A x̂ - y / σd` is formed twice rather than stored, to keep a single kernel
-    masked_broadcast!(hprlp_dual_step, sol.y, active, A_x_hat, z.y, σd, lc, uc)
+    A_x_hat = lp_mul_A!(scratch.y, milp, x_hat)
+    hprlp_dual_step!(sol.y, A_x_hat, z.y, σd, milp, active)
 
     if kind === :first
         # only the first step of a cycle after a restart is measured
@@ -345,17 +353,24 @@ function step!(
 end
 
 """
-    hprlp_primal_step!(x_bar, z_bar, x, σ, c, At_y, lv, uv, Val(reduced_costs))
+    hprlp_primal_step!(x_bar, z_bar, x, σ, At_y, milp, Val(reduced_costs), active)
 
 Write `x̄ = proj_[lv, uv](x + σ (Aᵀy - c))` into `x_bar`, and with `Val(true)` also the reduced
 costs `z̄ = (x̄ - (x + σ (Aᵀy - c))) / σ` into `z_bar`, from the very value that was projected, so
 that `z̄` is exactly zero wherever no bound is active.
+
+This is the only place where HPRLP projects onto the variable bounds. Another feasible set of
+the variables would replace this projection, and with it the dual residual and objective of the
+termination test (through `z̄`) and the infeasibility rays, which assume a box.
 """
-function hprlp_primal_step!(x_bar, z_bar, x, σ, c, At_y, lv, uv, ::Val{false}, active)
-    masked_broadcast!(hprlp_primal_point, x_bar, active, x, σ, c, At_y, lv, uv)
+function hprlp_primal_step!(x_bar, z_bar, x, σ, At_y, milp::MILP, ::Val{false}, active)
+    lv, uv = lp_variable_bounds(milp)
+    masked_broadcast!(hprlp_primal_point, x_bar, active, x, σ, lp_objective(milp), At_y, lv, uv)
     return nothing
 end
-function hprlp_primal_step!(x_bar, z_bar, x, σ, c, At_y, lv, uv, ::Val{true}, active)
+function hprlp_primal_step!(x_bar, z_bar, x, σ, At_y, milp::MILP, ::Val{true}, active)
+    c = lp_objective(milp)
+    lv, uv = lp_variable_bounds(milp)
     masked_broadcast!(hprlp_primal_point, x_bar, active, x, σ, c, At_y, lv, uv)
     masked_broadcast!(z_bar, active, x_bar, x, σ, c, At_y) do xb, x, σ, c, a
         (xb - (x - σ * (c - a))) / σ
@@ -365,6 +380,19 @@ end
 
 "Primal point `x̄ = proj_[lv, uv](x - σ (c - Aᵀy))` of one entry."
 @inline hprlp_primal_point(x, σ, c, a, l, u) = clamp(x - σ * (c - a), l, u)
+
+"""
+    hprlp_dual_step!(y_bar, A_x_hat, y, σd, milp, active)
+
+Write `ȳ = σd (proj_[lc, uc](v) - v)` into `y_bar`, with `v = A x̂ - y / σd`, the only place where
+HPRLP projects onto the constraint bounds.
+"""
+function hprlp_dual_step!(y_bar, A_x_hat, y, σd, milp::MILP, active)
+    lc, uc = lp_constraint_bounds(milp)
+    # `v = A x̂ - y / σd` is formed twice rather than stored, to keep a single kernel
+    masked_broadcast!(hprlp_dual_step, y_bar, active, A_x_hat, y, σd, lc, uc)
+    return nothing
+end
 
 "Dual point `ȳ = σd (proj_[lc, uc](v) - v)` of one entry, with `v = A x̂ - y / σd`."
 @inline hprlp_dual_step(Ax, y, σd, l, u) = σd * (clamp(Ax - y / σd, l, u) - (Ax - y / σd))
@@ -386,7 +414,6 @@ instance of a batch. Costs one product by `A`.
 """
 function hprlp_fixed_point_error!(state::HPRLPState, milp::MILP, allow_growth::BatchedNumber)
     (; sol, z, step_sizes, scratch, halpern) = state
-    (; A) = milp
     # a frozen instance of a batch keeps its `λ` and steps: its `z - T(z)` no longer means anything
     active = active_mask(state.stats)
     (; η, ω) = step_sizes
@@ -396,7 +423,7 @@ function hprlp_fixed_point_error!(state::HPRLPState, milp::MILP, allow_growth::B
     # ‖Δx‖² / σ and ‖Δy‖²
     state.t1 = batched_apply!!((n, η, ω) -> n^2 * ω / η, state.t1, Δx_norm, η, ω)
     state.t2 = batched_apply!!(n -> n^2, state.t2, Δy_norm)
-    A_Δx = mul!(scratch.y, A, Δx)
+    A_Δx = lp_mul_A!(scratch.y, milp, Δx)
     cross = colsum!!(scratch.b1, @. A_Δx = A_Δx * (z.y - sol.y))
     # the negative case is computed first, while `λ` is still the old one
     halpern.fpe = batched_apply!!(

@@ -36,6 +36,7 @@ include("public.jl")
     include("utils/batching.jl")
 
     include("problems/milp.jl")
+    include("problems/access.jl")
     include("problems/solution.jl")
     include("problems/modify.jl")
     include("problems/mps.jl")
