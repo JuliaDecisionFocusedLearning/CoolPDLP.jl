@@ -315,9 +315,10 @@ LinearAlgebra.mul!(c, op::OpaqueOperator, b) = mul!(c, op.A, b)
     # preprocessing and initialization need actual matrices, but the solve itself does not
     milp_copy, sol_copy = preprocess(milp0, sol0, algo)
     state_copy = initialize(milp_copy, sol_copy, algo; starting_time = time())
-    (; c, c0, lv, uv, A, At, lc, uc, D1, D2, int_var) = milp_copy
+    (; c, c0, lv, uv, A, At, lc, uc, D1, D2, bound_scale, obj_scale, int_var) = milp_copy
     milp_opaque = MILP(;
-        c, c0, lv, uv, A = OpaqueOperator(A), At = OpaqueOperator(At), lc, uc, D1, D2, int_var
+        c, c0, lv, uv, A = OpaqueOperator(A), At = OpaqueOperator(At), lc, uc, D1, D2,
+        bound_scale, obj_scale, int_var,
     )
     milp_r = to_rarray(milp_opaque; track_numbers = true)
     state_r = to_rarray(state_copy; track_numbers = true)
