@@ -12,15 +12,17 @@ Adapt.parent_type(::Type{M}) where {M <: GPUSparseMatrix} = M
 # The formats implement `sparse_mul!`, and `mul!` forwards to it. Vectors may be strided, like
 # the column views that Krylov.jl multiplies: those on different backends throw an
 # `ArgumentError` rather than fall back to the generic `mul!`, which reads `A` entry by entry.
+# The element type of `A` may differ from that of the vectors (mixed precision): the kernels
+# read `A` in its own precision and accumulate in that of `c`.
 for M in (:GPUSparseMatrixCOO, :GPUSparseMatrixCSR, :GPUSparseMatrixELL)
     @eval begin
         function LinearAlgebra.mul!(
-                c::StridedVector{T}, A::$M{T}, b::StridedVector{T}, α::Number, β::Number
+                c::StridedVector{T}, A::$M, b::StridedVector{T}, α::Number, β::Number
             ) where {T <: Number}
             return sparse_mul!(c, A, b, α, β)
         end
         function LinearAlgebra.mul!(
-                c::DenseMatrix{T}, A::$M{T}, b::DenseMatrix{T}, α::Number, β::Number
+                c::DenseMatrix{T}, A::$M, b::DenseMatrix{T}, α::Number, β::Number
             ) where {T <: Number}
             return sparse_mul!(c, A, b, α, β)
         end
@@ -196,13 +198,15 @@ Base.adjoint(op::KrylovOperator) = KrylovOperator(op.Kᵀ, op.K)
 LinearAlgebra.mul!(y::AbstractVector, op::KrylovOperator, x::AbstractVector) = mul!(y, op.K, x)
 
 """
-    spectral_norm(K, Kᵀ; reltol, maxiter, restart = 32)
+    spectral_norm(K, Kᵀ, T = eltype(K); reltol, maxiter, restart = 32)
 
 Return an iterative estimate `σ` of the spectral norm `‖K‖₂`, from a deterministic start and
 with at most `maxiter` products by `K` and `maxiter + cld(maxiter, restart)` by `Kᵀ`, accepted
 once `K` has a singular value within `reltol * σ` of it. `maxiter ≥ 1` should be chosen
 independently of the size of `K` (#95). Golub–Kahan restarts every `restart ≥ 1` steps, which
 bounds its memory to `restart + 1` vectors of length `m` and `restart + 1` of length `n`.
+
+The iterations use vectors with element type `T`, which may be wider than `eltype(K)`.
 
 On non-convergence, warn and return the estimate `σ + residual`, inflated by the residual bound.
 
@@ -235,12 +239,12 @@ starts from it.
 """
 function spectral_norm(
         K::AbstractMatrix{<:Number},
-        Kᵀ::AbstractMatrix{<:Number};
+        Kᵀ::AbstractMatrix{<:Number},
+        ::Type{T} = eltype(K);
         reltol::Number,
         maxiter::Integer,
         restart::Integer = 32,
-    )
-    T = eltype(K)
+    ) where {T <: Number}
     m, n = size(K)
     maxiter >= 1 || throw(ArgumentError("`maxiter` must be positive, got $maxiter"))
     restart >= 1 || throw(ArgumentError("`restart` must be positive, got $restart"))
