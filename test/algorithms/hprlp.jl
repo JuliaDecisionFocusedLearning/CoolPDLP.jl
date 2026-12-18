@@ -17,7 +17,7 @@ using Test
     @test algo.restart.necessary_decay == 0.6
     @test algo.restart.artificial_decay == 0.2
     @test algo.generic.check_every == 150
-    @test algo.preconditioning.curtis_reid_iter == 0
+    @test algo.preconditioning.curtis_reid_iter == 20
     @test algo.preconditioning.ruiz_iter == 10
     @test algo.preconditioning.chambolle_pock_alpha == 1.0
     @test algo.preconditioning.bound_objective_rescaling isa CoolPDLP.BoundObjectiveRescaling
