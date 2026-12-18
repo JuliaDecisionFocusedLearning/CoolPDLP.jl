@@ -238,10 +238,10 @@ A primal-dual solution $(x, y)$ of the preconditioned problem is thus $(x', y') 
 The primal and dual objective values are multiplied by $\beta \gamma$, which the KKT errors divide back out.
 
 The constraint bounds and the objective end up with norms below $1$ (the variable bounds, which are not part of $b$, are scaled by $\beta$ too but may stay large), which puts the bounds and the objective on a scale of order one whatever their size, without touching $A$.
-The rescaling is kept apart from the diagonal preconditioner $(D_1, D_2)$ for two reasons:
+The rescaling is the last stage of the [`CoolPDLP.Preconditioner`](@ref), which stores $\beta$ and $\gamma$ in `bound_scale` and `obj_scale` next to $D_1$ and $D_2$, so that one `precondition` and one `unprecondition` cover the whole change. They are stored apart from $D_1$ and $D_2$ rather than folded into them, for two reasons:
 
-- The diagonal preconditioner $D_1 = \beta I$, $D_2 = \beta^{-1} I$ leaves $A$ unchanged and scales the bounds and $x$ by $\beta$ as above, but it also divides $c$ and $y$ by $\beta$. The rescaling is that preconditioner followed by multiplying the whole objective, and therefore the duals, by $\beta \gamma$, which no change of variables does.
-- $D_1$ and $D_2$ act on the constraint matrix, which all instances of a batch share, whereas $\beta$ and $\gamma$ differ per instance. They are stored in `bound_scale` and `obj_scale`, one entry per instance.
+- They are not a diagonal scaling. The diagonal preconditioner $D_1 = \beta I$, $D_2 = \beta^{-1} I$ leaves $A$ unchanged and scales the bounds and $x$ by $\beta$ as above, but it also divides $c$ and $y$ by $\beta$. The rescaling is that preconditioner followed by multiplying the whole objective, and therefore the duals, by $\beta \gamma$, which no change of variables does.
+- $D_1$ and $D_2$ act on the constraint matrix, which all instances of a batch share, whereas $\beta$ and $\gamma$ differ per instance: they hold one entry per instance.
 
 Errors, objectives and solutions are always reported for the original problem.
 

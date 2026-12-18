@@ -65,23 +65,19 @@ log_sq(A) = sum(abs2 ∘ log ∘ abs, nonzeros(A))
     end
 end
 
-"Precondition with every default stage, then rescale bounds and objective, like `preprocess`."
+"Precondition with every stage, the bound and objective rescaling included, like `preprocess`."
 function full_scaling(milp, sol)
     params = CoolPDLP.PreconditioningParameters(;
         chambolle_pock_alpha = 1.0, ruiz_iter = 10,
         curtis_reid_iter = 20, bound_objective_rescaling = CoolPDLP.BoundObjectiveRescaling(),
     )
     prec = CoolPDLP.pdlp_preconditioner(milp, params)
-    milp_p, sol_p = CoolPDLP.precondition(milp, prec), CoolPDLP.precondition(sol, prec)
-    β, γ = CoolPDLP.bound_objective_factors(milp_p)
-    return CoolPDLP.rescale_bounds_objective(milp_p, β, γ),
-        CoolPDLP.rescale_bounds_objective(sol_p, β, γ), β, γ
+    return CoolPDLP.precondition(milp, prec), CoolPDLP.precondition(sol, prec),
+        prec.bound_scale, prec.obj_scale
 end
 
-function unscale(sol, milp)
-    sol_p = CoolPDLP.unrescale_bounds_objective(sol, milp)
-    return CoolPDLP.unprecondition(sol_p, CoolPDLP.Preconditioner(milp))
-end
+# a single `unprecondition` undoes the diagonal scaling and the rescaling
+unscale(sol, milp) = CoolPDLP.unprecondition(sol, CoolPDLP.Preconditioner(milp))
 kkt(sol, milp) = CoolPDLP.kkt_errors!(CoolPDLP.KKTErrors(sol), CoolPDLP.Scratch(sol), sol, milp, CoolPDLP.L2Norm())
 
 @testset "Bound and objective rescaling round trip" begin
