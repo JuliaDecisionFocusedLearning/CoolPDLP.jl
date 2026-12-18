@@ -19,7 +19,7 @@ everything around the step:
   `0.2` (sufficient), `0.6` (necessary) and `0.2` (artificial), with a check every `150` iterations;
 - at each restart, the penalty `σ` moves to `‖Δx‖ / (‖Δy‖ √λ)` blended in log space with the
   `σ` of the smallest residual so far (see [`hprlp_sigma`](@ref));
-- the problem is scaled by `20` Curtis-Reid iterations, `10` Ruiz passes, Pock-Chambolle with
+- the problem is scaled as in the paper, by `10` Ruiz passes, Pock-Chambolle with
   `α = 1`, then by `1 / (1 + ‖b‖)` and `1 / (1 + ‖c‖)`, and `σ` starts at `‖b‖ / ‖c‖` of the
   scaled problem;
 - the termination test reads the reduced costs `z̄` of the splitting (see [`kkt_errors!`](@ref)).
@@ -35,7 +35,6 @@ abstract type HPRLP <: AbstractAlgorithmKind end
 function (::Type{HPRLP})(args...; kwargs...)
     return Algorithm{HPRLP}(
         args...;
-        curtis_reid_iter = 20,
         ruiz_iter = 10,
         chambolle_pock_alpha = 1.0,
         bound_objective_rescaling = BoundObjectiveRescaling(),
