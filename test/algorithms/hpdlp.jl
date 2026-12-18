@@ -224,7 +224,10 @@ end
 
 @testset "Bound and objective rescaling" begin
     milp = MILP(read_instance(Netlib, "afiro")[1]; dataset = Netlib, name = "afiro")
-    algo = HPDLP(; termination_reltol = 1.0e-6, bound_objective_rescaling = CoolPDLP.BoundObjectiveRescaling())
+    algo = HPDLP(; termination_reltol = 1.0e-6)
+    # the preconditioning of cuPDLPx: no Curtis–Reid, and bound and objective rescaling
+    @test algo.preconditioning.curtis_reid_iter == 0
+    @test algo.preconditioning.bound_objective_rescaling isa CoolPDLP.BoundObjectiveRescaling
     milp_p, sol_p = preprocess(milp, PrimalDualSolution(milp), algo)
     state = initialize(milp_p, sol_p, algo; starting_time = time())
     # the rescaled problem starts from a unit primal weight

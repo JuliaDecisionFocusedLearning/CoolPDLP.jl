@@ -7,9 +7,9 @@ Programming", 2025, [arXiv:2507.14051](https://arxiv.org/abs/2507.14051).
 
 Its defaults are: step size `0.998 / ‖A‖₂` (as in the paper), reflection coefficient `1`,
 restarts on the fixed-point residual with decays `0.2` (sufficient), `0.5` (necessary) and
-`0.36` (artificial), PID primal weight control and a check every `200` iterations, with the
-package's default preconditioning. `bound_objective_rescaling` stays off: it costs about 15 % more KKT passes on a Netlib sample
-at `1e-6`.
+`0.36` (artificial), PID primal weight control and a check every `200` iterations. The
+preconditioning is that of the paper: `10` Ruiz passes, Pock-Chambolle with `α = 1`, then bound
+and objective rescaling, without the `12` geometric-mean passes that the paper runs first.
 
 The reflected step is `γ (2T(z) - z) + (1 - γ) z`, so `reflection_coefficient = 1` is the fully
 reflected step and `1/2` is plain Halpern on `T`.
@@ -32,7 +32,7 @@ function (::Type{HPDLP})(args...; kwargs...)
         necessary_decay = 0.5,
         check_every = 200,
         bound_multiplier = ActiveBounds(),
-        bound_objective_rescaling = NoRescaling(),
+        bound_objective_rescaling = BoundObjectiveRescaling(),
         kwargs...
     )
 end
