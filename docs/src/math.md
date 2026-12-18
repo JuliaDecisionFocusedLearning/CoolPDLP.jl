@@ -387,7 +387,7 @@ A point with $\tau > 0$ yields $(x, y)/\tau$. As $\tau \to 0$ with $\kappa > 0$,
 | Newton stopping | $\lvert g\rvert \leq d_{\min}\epsilon/(1+\epsilon)\,\tau$, or bracket | also stops once the Newton step no longer moves $\tau$ |
 | Newton warm start | previous root | previous root, rescaled with the restart point |
 | primal weight | unbounded | kept in $[10^{-4}, 10^4]$, with anti-windup |
-| preconditioning | geometric mean 12 + Ruiz 10 + Pock-Chambolle ($\alpha = 1$) + bound/objective rescaling | the same without the geometric mean |
+| preconditioning | geometric mean 12 + Ruiz 10 + Pock-Chambolle ($\alpha = 1$) + bound/objective rescaling | the same without the geometric mean; the rescaling is done in the embedding, with the norm of the paper |
 | optimality test | best of $r_{\text{act}}$ and $\Pi_R(q)$ | same |
 | infeasibility | always | only when `infeasibility_tol` is not `nothing` |
 

@@ -35,8 +35,9 @@ checked every `200` iterations; a PI primal weight controller (`pid_kp = 0.97`, 
 
 Deviations from the paper: the Newton tolerance is `1e-9` (see `HSD_NEWTON_TOL`); the primal
 weight stays within `[1e-4, 1e4]` with anti-windup; and the preconditioning skips the `12` geometric-mean
-passes of the paper, keeping its `10` Ruiz passes, Pock-Chambolle with `α = 1` and bound and
-objective rescaling. The optimality test tries both reduced-cost candidates of the paper
+passes of the paper, keeping its `10` Ruiz passes and Pock-Chambolle with `α = 1`. The last stage
+of the paper, the rescaling of the bounds and the objective, is done by the embedding itself
+(see [`hsd_problem`](@ref)), with the norm of the paper, so `bound_objective_rescaling` stays off. The optimality test tries both reduced-cost candidates of the paper
 (see [`refine_kkt_errors!`](@ref)). Infeasibility can only be reported when
 `infeasibility_tol` is not `nothing`.
 """
@@ -48,7 +49,8 @@ function (::Type{HSDPDLP})(args...; kwargs...)
         invnorm_scaling = 0.998,
         necessary_decay = 0.5,
         check_every = 200,
-        bound_objective_rescaling = BoundObjectiveRescaling(),
+        # the embedding rescales the bounds and the objective itself, see `hsd_problem`
+        bound_objective_rescaling = NoRescaling(),
         kwargs...
     )
 end
