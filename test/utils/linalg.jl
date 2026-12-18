@@ -61,8 +61,8 @@ end
 end
 
 @testset "Spectral norm requires an explicit tolerance and iteration budget" begin
-    # neither `reltol` nor `maxiter` has a default, which would have to depend on the size
-    # of the matrix to be trustworthy (see #95)
+    # neither `reltol` nor `maxiter` has a default here: `Algorithm` sets both, with a
+    # `maxiter` that does not depend on the size of the matrix (see #95)
     A = randn(5, 5)
     Aᵀ = Matrix(transpose(A))
     @test_throws UndefKeywordError CoolPDLP.spectral_norm(A, Aᵀ)

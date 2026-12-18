@@ -200,9 +200,9 @@ LinearAlgebra.mul!(y::AbstractVector, op::KrylovOperator, x::AbstractVector) = m
 
 Return an iterative estimate `σ` of the spectral norm `‖K‖₂`, from a deterministic start and
 with at most `maxiter` products by `K` and `maxiter + cld(maxiter, restart)` by `Kᵀ`, accepted
-once `K` has a singular value within `reltol * σ` of it. `maxiter ≥ 1` must not depend on
-the size of `K` (#95). Golub–Kahan restarts every `restart ≥ 1` steps, which bounds its memory
-to `restart` vectors of length `m` and `restart` of length `n`.
+once `K` has a singular value within `reltol * σ` of it. `maxiter ≥ 1` should be chosen
+independently of the size of `K` (#95). Golub–Kahan restarts every `restart ≥ 1` steps, which
+bounds its memory to `restart + 1` vectors of length `m` and `restart + 1` of length `n`.
 
 On non-convergence, warn and return the estimate `σ + residual`, inflated by the residual bound.
 
@@ -215,21 +215,23 @@ Starting from `u₁ = b / ‖b‖`, `k` steps of Golub–Kahan bidiagonalization
 
 where `Lₖ` is the `k × k` lower bidiagonal matrix with diagonal `α₁ … αₖ` and subdiagonal
 `β₂ … βₖ`, and `L̄ₖ` is `Lₖ` with the extra row `βₖ₊₁ eₖᵀ` below it. The singular values of
-`Lₖ` (Ritz values) approach the extreme singular values of `K`, the largest first: this is
-Lanczos on `K Kᵀ`, which converges much faster than the power method on the same products.
+`Lₖ` (Ritz values) approach the extreme singular values of `K` first: this is Lanczos on
+`K Kᵀ`, which converges much faster than the power method on the same products.
 
 If `Lₖ = P Σ Qᵀ` and `(σ, p, q)` is its top singular triplet, then `ũ = Uₖ p` and `ṽ = Vₖ q`
-satisfy `Kᵀ ũ = σ ṽ` exactly and `K ṽ - σ ũ = βₖ₊₁ qₖ uₖ₊₁`, so the residual of the pair is
+satisfy `Kᵀ ũ = σ ṽ` and `K ṽ - σ ũ = βₖ₊₁ qₖ uₖ₊₁`, so the residual of the pair is
 `r = βₖ₊₁ |qₖ|`. Since `(K ṽ, Kᵀ ũ)` is within `r` of `σ (ũ, ṽ)`, `K` has a singular value in
 `[σ - r, σ + r]`: we stop once `r ≤ reltol * σ`, and `σ + r` is an upper bound on that singular
-value otherwise. This is not a bound on `‖K‖₂` itself, since a start orthogonal to its top
-singular vectors never sees it, which the pseudorandom start (drawn from a fixed seed) makes
-improbable.
+value otherwise. All of this holds in exact arithmetic: without reorthogonalization, `Uₖ₊₁` and
+`Vₖ` slowly lose their orthogonality in floating point, which the restarts keep in check. This
+is not a bound on `‖K‖₂` itself, since a start orthogonal to its top singular vectors never sees
+it, which the pseudorandom start (drawn from a fixed seed) makes improbable.
 
-The cost of `k` steps is `k` products by `K` and `k + 1` by `Kᵀ`, `O(k (m + n))` storage and an
-`O(k²)` bidiagonal SVD. To keep the storage bounded, after `restart` steps we start again from
-the current top left Ritz vector `ũ = Uₖ p` (an explicit restart). This keeps the best direction
-found so far, and the convergence of the next cycle starts from it.
+The cost of `k` steps is `k` products by `K` and `k + 1` by `Kᵀ`, `O(k (m + n))` storage and a
+`k × k` bidiagonal SVD with singular vectors, in `O(k³)`. To keep the storage bounded, after
+`restart` steps we start again from the current top left Ritz vector `ũ = Uₖ p` (an explicit
+restart). This keeps the best direction found so far, and the convergence of the next cycle
+starts from it.
 """
 function spectral_norm(
         K::AbstractMatrix{<:Number},
