@@ -126,6 +126,16 @@ function colaxpby!(
 end
 
 """
+    masked_copy!(sol, active, sol_other)
+
+Copy `sol_other` into `sol`, for the active instances only (see [`masked_copyto!`](@ref)).
+"""
+masked_copy!(sol::PrimalDualSolution, ::Bool, sol_other::PrimalDualSolution) = copy!(sol, sol_other)
+function masked_copy!(sol::PrimalDualSolution, active::AbstractVector, sol_other::PrimalDualSolution)
+    return batched_select!(sol, active, sol_other)
+end
+
+"""
     batched_select!(sol, cond, sol_other)
 
 Overwrite the columns of `sol` for which `cond` holds with those of `sol_other`.

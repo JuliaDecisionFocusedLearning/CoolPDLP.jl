@@ -67,8 +67,8 @@ function initialize(
     scratch = Scratch(sol)
     # the error history is seeded with the starting point, so its errors must be filled already
     err = KKTErrors(sol)
-    kkt_errors!(err, scratch, sol, milp, algo.generic.termination_norm)  # TODO: count this KKT pass
-    stats = ConvergenceStats(err; ray = zero(sol), starting_time)
+    kkt_errors!(err, scratch, sol, milp, termination_rule(algo)...)
+    stats = ConvergenceStats(err; ray = zero(sol), starting_time, extra_products = 2)
     infeas = InfeasibilityWorkspace(sol)
     # only the infeasibility check needs the previous iterate
     sol_last = zero(sol)
