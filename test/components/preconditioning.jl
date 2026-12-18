@@ -100,3 +100,31 @@ end
         @test opnorm(Matrix(prec.D1 * A * prec.D2)) <= 1 + 1.0e-10
     end
 end
+
+@testset "Preconditioner with bound and objective factors" begin
+    rng = Xoshiro(3)
+    m, n = 8, 12
+    A = sprand(rng, m, n, 0.5)
+    lv, uv = -rand(rng, n), rand(rng, n)
+    lc = randn(rng, m)
+    milp = MILP(; c = randn(rng, n), lv, uv, A, lc, uc = lc + rand(rng, m))
+    sol = PrimalDualSolution(randn(rng, n), randn(rng, m))
+    params = CoolPDLP.PreconditioningParameters(;
+        chambolle_pock_alpha = 1, ruiz_iter = 10,
+        bound_objective_rescaling = CoolPDLP.BoundObjectiveRescaling(),
+    )
+    prec = CoolPDLP.pdlp_preconditioner(milp, params)
+    @test 0 < prec.bound_scale < 1 && 0 < prec.obj_scale < 1
+    milp_p = CoolPDLP.precondition(milp, prec)
+    # the problem records the whole preconditioner, factors included
+    @test milp_p.bound_scale == prec.bound_scale && milp_p.obj_scale == prec.obj_scale
+    @test isapprox(CoolPDLP.precondition(milp_p, inv(prec)), milp)
+    sol_p = CoolPDLP.precondition(sol, prec)
+    @test sol_p.x ≈ prec.bound_scale * (prec.D2 \ sol.x)
+    @test sol_p.y ≈ prec.obj_scale * (prec.D1 \ sol.y)
+    @test isapprox(CoolPDLP.unprecondition(sol_p, CoolPDLP.Preconditioner(milp_p)), sol)
+    # composing with a diagonal stage keeps the factors
+    prec_d = CoolPDLP.Preconditioner(Diagonal(rand(rng, m)), Diagonal(rand(rng, n)))
+    @test (prec_d * prec).bound_scale == prec.bound_scale
+    @test (prec_d * prec).obj_scale == prec.obj_scale
+end

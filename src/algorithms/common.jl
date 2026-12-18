@@ -272,9 +272,6 @@ function preprocess(
     prec = pdlp_preconditioner(milp_init_cpu, algo.preconditioning)
     milp_cpu = precondition(milp_init_cpu, prec)
     sol_cpu = precondition(sol_init_cpu, prec)
-    milp_cpu, sol_cpu = rescale_bounds_objective(
-        milp_cpu, sol_cpu, algo.preconditioning.bound_objective_rescaling
-    )
 
     # moving to GPU
     milp = perform_conversion(milp_cpu, algo.conversion)
@@ -480,6 +477,5 @@ finish_progress!(prog) = finish!(prog)
 finish_progress!(::NoProgress) = nothing
 
 function get_solution(state::AbstractState, milp::MILP)
-    sol = unrescale_bounds_objective(state.sol, milp)
-    return unprecondition(sol, Preconditioner(milp))
+    return unprecondition(state.sol, Preconditioner(milp))
 end
