@@ -349,7 +349,6 @@ This is the method of [Lu, Peng & Yang (2025)](https://arxiv.org/abs/2507.14051)
 | restart decays (suff., nec., art.) | 0.2, 0.5, 0.36 |
 | check frequency | 200 |
 | PID $(k_P, k_I, k_D, \zeta)$ | (0.99, 0.01, 0, 0.3) |
-| preconditioning | Curtis-Reid 20 + Ruiz 10 + Pock-Chambolle |
-| bound/objective rescaling | off (on costs about 15 % more passes on Netlib) |
+| preconditioning | Ruiz 10 + Pock-Chambolle ($\alpha = 1$) + bound/objective rescaling, as in the paper but without its 12 geometric-mean passes |
 | ray candidates | $T(z) - z^0$, $T(z)$ |
 
