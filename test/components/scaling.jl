@@ -10,7 +10,7 @@ using Test
 
 "Spread of the nonzero magnitudes of `A`, as the ratio of the largest to the smallest."
 nz_spread(A) = (v = abs.(nonzeros(A)); maximum(v) / minimum(v))
-"Curtis-Reid objective: sum of squared logs of the nonzero magnitudes of `A`."
+"Curtis–Reid objective: sum of squared logs of the nonzero magnitudes of `A`."
 log_sq(A) = sum(abs2 ∘ log ∘ abs, nonzeros(A))
 
 @testset "Matrix scalings" begin
@@ -18,7 +18,7 @@ log_sq(A) = sum(abs2 ∘ log ∘ abs, nonzeros(A))
     A = sprand(rng, 30, 50, 0.2)
     A = Diagonal(exp.(4 .* randn(rng, 30))) * A * Diagonal(exp.(4 .* randn(rng, 50)))
     cons = CoolPDLP.ConstraintMatrix(A, sparse(transpose(A)))
-    @testset "Curtis-Reid" begin
+    @testset "Curtis–Reid" begin
         prec = CoolPDLP.curtis_reid_preconditioner(cons; iterations = 20)
         A_p = CoolPDLP.precondition(cons, prec).A
         @test all(>(0), prec.D1.diag) && all(>(0), prec.D2.diag)
@@ -27,7 +27,7 @@ log_sq(A) = sum(abs2 ∘ log ∘ abs, nonzeros(A))
         prec_more = CoolPDLP.curtis_reid_preconditioner(cons; iterations = 40)
         @test log_sq(CoolPDLP.precondition(cons, prec_more).A) <= log_sq(A_p) * (1 + 1.0e-10)
     end
-    @testset "Curtis-Reid skips stored zeros, in $T" for T in (Float64, Float32)
+    @testset "Curtis–Reid skips stored zeros, in $T" for T in (Float64, Float32)
         B = sparse(T[2 4; 0 8])
         # the same matrix with an explicitly stored zero at (2, 1)
         Bz = SparseMatrixCSC(2, 2, [1, 3, 5], [1, 2, 1, 2], T[2, 0, 4, 8])
@@ -41,7 +41,7 @@ log_sq(A) = sum(abs2 ∘ log ∘ abs, nonzeros(A))
         @test prec_z.D1.diag ≈ prec_b.D1.diag
         @test prec_z.D2.diag ≈ prec_b.D2.diag
     end
-    @testset "Curtis-Reid with empty rows and columns, in $T" for T in (Float64, Float32)
+    @testset "Curtis–Reid with empty rows and columns, in $T" for T in (Float64, Float32)
         # row 2 and column 3 are empty
         B = sparse(T[2 4 0; 0 0 0; 1 8 0])
         cons_e = CoolPDLP.ConstraintMatrix(B, sparse(transpose(B)))

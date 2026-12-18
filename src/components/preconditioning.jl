@@ -163,14 +163,14 @@ end
 """
     SCALING_FACTOR_BOUNDS
 
-Range `(lo, hi)` to which the Curtis-Reid factors are clamped.
+Range `(lo, hi)` to which the Curtis–Reid factors are clamped.
 """
 const SCALING_FACTOR_BOUNDS = (1.0e-20, 1.0e20)
 
 """
     curtis_reid_preconditioner(cons; iterations)
 
-Curtis-Reid least-squares scaling by `iterations` rounds of block coordinate descent (see the
+Curtis–Reid least-squares scaling by `iterations` rounds of block coordinate descent (see the
 math page of the documentation): the scaled matrix is `Diagonal(exp.(r)) * A * Diagonal(exp.(s))`.
 It reads the entries column by column, so `A` and `At` must be `SparseMatrixCSC`s, as in
 [`preprocess`](@ref), which preconditions on the CPU.
@@ -252,7 +252,7 @@ $(TYPEDFIELDS)
     chambolle_pock_alpha::T
     "iteration parameter in the Ruiz preconditioner"
     ruiz_iter::I
-    "number of Curtis-Reid rounds before Ruiz"
+    "number of Curtis–Reid rounds before Ruiz"
     curtis_reid_iter::I = 20
     "rescaling of the bounds and the objective after preconditioning"
     bound_objective_rescaling::R = BoundObjectiveRescaling()
