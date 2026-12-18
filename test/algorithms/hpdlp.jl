@@ -232,6 +232,10 @@ end
     state = initialize(milp_p, sol_p, algo; starting_time = time())
     # the rescaled problem starts from a unit primal weight
     @test state.step_sizes.ω == 1
+    # the primal weight follows the problem: one that was not rescaled starts from ‖c‖ / ‖b‖
+    @test !CoolPDLP.is_rescaled(milp) && CoolPDLP.is_rescaled(milp_p)
+    state_raw = initialize(milp, PrimalDualSolution(milp), algo; starting_time = time())
+    @test state_raw.step_sizes.ω == CoolPDLP.primal_weight_init(milp, algo.step_size) != 1
     sol, stats = solve(milp, algo)
     @test termination_status(stats) == MOI.OPTIMAL
     sol_ref, _ = solve(milp, PDLP(; termination_reltol = 1.0e-6))
