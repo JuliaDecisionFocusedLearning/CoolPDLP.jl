@@ -142,6 +142,18 @@ end
     @test dest ≈ sum.(eachcol(m))
 end
 
+@testset "Column reductions in the type of the destination" begin
+    # in `Float32`, the sums below lose the entry 1 and the squares of `Float16` overflow
+    v, w = Float32[1.0e8, 1, -1.0e8], Float16[300, 400]
+    @test CoolPDLP.colsum!!(0.0, v) === 1.0
+    @test CoolPDLP.colnorm!!(0.0, w) === 500.0
+    @test CoolPDLP.colnorm!!(0.0, v, LInfNorm()) === 1.0e8
+    @test CoolPDLP.colsum!!(0.0, Float32[]) === 0.0
+    @test CoolPDLP.colnorm!!(0.0, Float32[]) === 0.0
+    @test CoolPDLP.colsum!!(zeros(2), [v 2 .* v]) == [1, 2]
+    @test CoolPDLP.colnorm!!(zeros(2), [w 2 .* w]) == [500, 1000]
+end
+
 @testset "Nonzero count" begin
     A = sprand(10, 8, 0.4)
     @test CoolPDLP.mynnz(A) == nnz(A)

@@ -54,6 +54,7 @@ include("fixtures.jl")
             using JLArrays: JLBackend
             include("gpu/batching.jl")
             test_batching(GPUSparseMatrixCSR, JLBackend())
+            test_batching(GPUSparseMatrixCSR, JLBackend(), Float32; kkt_type = Float64)
         end
         @testset "Tutorial" begin
             include("tutorial.jl")

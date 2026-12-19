@@ -265,6 +265,17 @@ For a problem whose variables are all boxed, the dual residual is therefore zero
 `bound_multiplier = ActiveBounds()` keeps a reduced cost in $z$ only where $x$ is on the matching bound and counts it in the dual residual elsewhere.
 It is the default of `HPDLP`: its primal weight controller reads the ratio of the dual and primal residuals, which must not vanish structurally.
 
+### Float type of the KKT errors
+
+`kkt_type` gives the KKT errors a wider float type than the type `T` of the iterates, as in `PDLP(Float32; kkt_type = Float64)`.
+It is meant for `Float32` iterates on problems whose objective values or bounds are large relative to `Float32` precision: around $10^9$, consecutive `Float32` values are 64 apart, so a gap $|p - d|$ computed in `Float32` is zero or at least 64.
+
+The products by $A$ and $A^\top$, the entries of the residuals and the terms of the two objectives are computed in `T`.
+Their norms and sums, the objectives, the gap, the three scales and the comparisons with the tolerances are computed in `kkt_type`, which is also the type of the error history and of the errors that the restart criterion of PDLP compares.
+The iterates, the step sizes, the primal weight and the infeasibility detection stay in `T`.
+
+`kkt_type` must be a concrete float type at least as wide as `T`, which is its default.
+
 ## Infeasibility detection
 
 When a problem is primal or dual infeasible, PDHG has no fixed point and its iterates $z^k = (x^k, y^k)$ diverge.
