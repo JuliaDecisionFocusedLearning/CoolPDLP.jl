@@ -45,16 +45,24 @@ end
 end
 
 @testset "Halpern step" begin
-    # a single step from the anchor, with γ = 1/2, is the averaged PDHG step
+    # a single step from the anchor, without reflection, is the averaged PDHG step
     milp, sol = CoolPDLP.random_milp_and_sol(Xoshiro(1), 10, 20, 0.4)
-    algo = HPDLP(; reflection_coefficient = 0.5)
+    algo = HPDLP(; reflection_coefficient = 0)
     state = initialize(milp, copy(sol), algo; starting_time = time())
     z0 = copy(state.z)
     step!(state, milp, algo, Val(false))
-    # k = 0: z₁ = 1/2 (1/2 (2T(z₀) - z₀) + 1/2 z₀) + 1/2 z₀ = 1/2 T(z₀) + 1/2 z₀
+    # k = 0: z₁ = 1/2 T(z₀) + 1/2 z₀
     @test state.z.x ≈ (state.sol.x + z0.x) / 2
     @test state.z.y ≈ (state.sol.y + z0.y) / 2
     @test state.halpern.inner == 1
+    # and with γ, z₁ = 1/2 ((1 + γ) T(z₀) - γ z₀) + 1/2 z₀, which is T(z₀) when fully reflected
+    for γ in (0.3, 1.0)
+        algo_γ = HPDLP(; reflection_coefficient = γ)
+        state_γ = initialize(milp, copy(sol), algo_γ; starting_time = time())
+        step!(state_γ, milp, algo_γ, Val(false))
+        @test state_γ.z.x ≈ ((1 + γ) * state_γ.sol.x + (1 - γ) * z0.x) / 2
+        @test state_γ.z.y ≈ ((1 + γ) * state_γ.sol.y + (1 - γ) * z0.y) / 2
+    end
 end
 
 @testset "Fixed-point residual is the norm of PDHG's metric" begin
