@@ -113,7 +113,7 @@ $(TYPEDFIELDS)
         CS <: ConvergenceStats,
         IW <: InfeasibilityWorkspace,
         B <: BatchedNumber,
-    } <: AbstractState{T, V}
+    } <: AbstractHalpernState{T, V}
     "image `w̄ = (x̄, ȳ)` of the Halpern iterate by the last step, which is the reported solution"
     sol::PrimalDualSolution{T, V}
     "current Halpern iterate"
@@ -266,27 +266,6 @@ function initialize(
 end
 
 """
-    solve!(state::HPRLPState, milp, algo)
-
-Run HPR-LP until termination, with the same structure of checks as [`HPDLP`](@ref): each block
-of `check_every` steps measures the fixed-point residual on its first step (the reference
-residual of the instances which just restarted) and on its last one, then checks termination,
-decides the restarts and applies them along with the update of `σ`.
-"""
-function solve!(state::HPRLPState, milp::MILP, algo::Algorithm{HPRLP})
-    check_every = algo.generic.check_every
-    check_every >= 2 || throw(ArgumentError("HPRLP needs `check_every >= 2`, got $check_every"))
-    prog = init_progress("HPRLP iterations:", algo.generic.show_progress)
-    must_terminate = false
-    @trace while !must_terminate
-        must_terminate = check_pass!(state, milp, algo, prog)
-    end
-    export_certificate!(state.stats, state.infeas, milp)
-    finish_progress!(prog)
-    return state
-end
-
-"""
     check_pass!(state::HPRLPState, milp, algo, prog = NoProgress())
 
 Run one block of `check_every` steps, the termination check, the restarts and the update of `σ`,
@@ -307,10 +286,7 @@ function check_pass!(
     end
     step!(state, milp, algo, Val(:last))
     next_progress!(prog, state)
-    must_terminate = hprlp_termination_check!(
-        state.stats, state.infeas, state.scratch, state.sol, state.z_bar, state.z_anchor,
-        milp, algo.termination, algo.generic,
-    )
+    must_terminate = termination_check!(state, milp, algo)
     halpern_restart_check!(state.halpern, algo.restart, must_terminate, active_mask(state.stats))
     restart!(state, algo)
     return must_terminate
@@ -320,26 +296,12 @@ end
 ray_candidates(state::HPRLPState) = ((state.sol, state.z_anchor), (state.sol, nothing))
 
 """
-    hprlp_termination_check!(stats, infeas, scratch, sol, z_bar, z_anchor, milp, params, generic)
+    termination_rule(state::HPRLPState, algo)
 
-Termination test of HPR-LP: the usual relative KKT errors of `sol = (x̄, ȳ)`, except that the
-dual residual and the dual objective use the reduced costs `z̄` of the splitting. The
-infeasibility candidates are those of [`HPDLP`](@ref).
+The termination test reads the reduced costs `z̄` of the splitting, so `bound_multiplier` is ignored.
 """
-function hprlp_termination_check!(
-        stats::ConvergenceStats, infeas::InfeasibilityWorkspace, scratch::Scratch,
-        sol::PrimalDualSolution, z_bar::AbstractVecOrMat, z_anchor::PrimalDualSolution,
-        milp::MILP, params::TerminationParameters, generic::GenericParameters,
-    )
-    update_time_elapsed!(stats, generic.time_limit)
-    kkt_errors!(stats.err, scratch, sol, milp, generic.termination_norm, GivenMultipliers(z_bar))
-    stats.extra_products += 2
-    infeasibility_check!(
-        stats, infeas, scratch, (sol, z_anchor), (sol, nothing), milp, params.infeasibility_tol,
-        active_mask(stats),
-    )
-    record_error_history!(stats, generic.record_error_history)
-    return set_termination_status!!(stats, scratch.b1, params, generic.time_limit)
+function termination_rule(state::HPRLPState, algo::Algorithm{HPRLP})
+    return algo.generic.termination_norm, GivenMultipliers(state.z_bar)
 end
 
 """
@@ -566,13 +528,6 @@ function restart!(state::HPRLPState{T}, algo::Algorithm{HPRLP}) where {T}
 
     batched_select!(z_anchor, restart, sol)
     batched_select!(z, restart, sol)
-    halpern.inner = batched_apply!!(halpern.inner, restart, halpern.inner) do r, k
-        ifelse(r, zero(k), k)
-    end
-    halpern.restarts = batched_apply!!(halpern.restarts, restart, halpern.restarts) do r, n
-        ifelse(r, n + 1, n)
-    end
-    # a new value, not `restart` itself (see `restart!` of HPDLP)
-    halpern.fpe_pending = batched_apply!!(r -> r & true, halpern.fpe_pending, restart)
+    finish_restart!(halpern)
     return nothing
 end

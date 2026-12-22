@@ -259,7 +259,7 @@ function MOI.optimize!(dest::Optimizer{T}, fcache::MOI.Utilities.UniversalFallba
     # compiler would still infer the only matching `solve` method on the abstract `Algorithm`,
     # which takes many minutes (the whole solver over abstract types). `invokelatest` keeps that
     # call opaque, and `solve` gets compiled at run time for the concrete algorithm instead.
-    sol, stats = Base.invokelatest(solve, milp, algo)
+    sol, z, stats = Base.invokelatest(solve_with_multipliers, milp, algo)
 
     cts = termination_status(stats)
     @assert cts != MOI.OPTIMIZE_NOT_CALLED "solve did not reach a terminal status"
@@ -297,7 +297,7 @@ function MOI.optimize!(dest::Optimizer{T}, fcache::MOI.Utilities.UniversalFallba
     else
         dest.x = Array(sol.x)
         dest.y = Array(sol.y)
-        dest.z = proj_multiplier.(c .- milp.At * dest.y, lv, uv)
+        dest.z = Array(z)
         raw_obj = objective_value(dest.x, milp)
         raw_dual_obj = _dual_objective(dest.y, dest.z, milp, c0)
         dest.obj_value = max_sense ? -raw_obj : raw_obj
@@ -312,7 +312,18 @@ function MOI.optimize!(dest::Optimizer{T}, fcache::MOI.Utilities.UniversalFallba
     return index_map, false
 end
 
+"Like [`solve`](@ref), with the multipliers of the variable bounds as well (see [`get_bound_multipliers`](@ref))."
+function solve_with_multipliers(milp_init::MILP, algo::Algorithm)
+    state, milp = solve_state(milp_init, PrimalDualSolution(milp_init), algo)
+    return get_solution(state, milp), get_bound_multipliers(state, milp, algo), state.stats
+end
+
 moi_option(::Val, v) = v
+function moi_option(::Val{:bound_multiplier}, name::AbstractString)
+    name == "finite" && return FiniteBounds()
+    name == "active" && return ActiveBounds()
+    throw(ArgumentError("bound_multiplier must be \"finite\", \"active\" or a `BoundMultiplier`, got $(repr(name))"))
+end
 function moi_option(::Val{:termination_norm}, name::AbstractString)
     name == "L2" && return L2Norm()
     name == "Linf" && return LInfNorm()

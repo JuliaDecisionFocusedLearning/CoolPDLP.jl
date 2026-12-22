@@ -327,6 +327,26 @@ KernelAbstractions.get_backend(op::OpaqueOperator) = KernelAbstractions.get_back
 LinearAlgebra.mul!(c, op::OpaqueOperator, b, α::Number, β::Number) = mul!(c, op.A, b, α, β)
 LinearAlgebra.mul!(c, op::OpaqueOperator, b) = mul!(c, op.A, b)
 
+@testset verbose = true "Infeasibility certificates: $A" for A in (PDHG, PDLP)
+    # one matrix, three instances: optimal, primal infeasible, dual infeasible
+    milp = MILP(;
+        c = [1.0 1.0 -1.0; 1.0 1.0 0.0], lv = zeros(2), uv = fill(Inf, 2),
+        A = sparse([1.0 1.0; 1.0 -1.0]),
+        lc = [1.0 -Inf 1.0; -Inf -Inf -Inf], uc = [Inf -1.0 Inf; 1.0 Inf Inf],
+    )
+    algo = CoolPDLP.Algorithm{A}(
+        Float64, Int32, Matrix; backend = nothing, max_kkt_passes = 10^4, record_error_history = false,
+    )
+    state, state_r = solve_plain_and_compiled(algo, milp, PrimalDualSolution(milp))
+    codes = CoolPDLP.status_code.([MOI.OPTIMAL, MOI.INFEASIBLE, MOI.DUAL_INFEASIBLE])
+    @test unwrap(state.stats.instance_status_code) == codes
+    test_agreement(state, state_r; rtol = 1.0e-8)
+    @test unwrap(state_r.stats.instance_status_code) == codes
+    @test unwrap(state_r.stats.instance_kkt_passes) == unwrap(state.stats.instance_kkt_passes)
+    @test unwrap(state_r.stats.ray.x) ≈ unwrap(state.stats.ray.x) rtol = 1.0e-8
+    @test unwrap(state_r.stats.ray.y) ≈ unwrap(state.stats.ray.y) rtol = 1.0e-8
+end
+
 @testset "Constraint matrix that is not an AbstractMatrix" begin
     algo = PDLP(
         Float64,
