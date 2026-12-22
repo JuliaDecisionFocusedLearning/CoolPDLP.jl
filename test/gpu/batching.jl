@@ -103,18 +103,24 @@ function test_batching(
     end
 
     @testset "Bound and objective rescaling" begin
-        # the bounds and the objective have a different norm in each instance
-        s = T[1, 10, 100][mod1.(1:nbatch, 3)]'
-        (; c, lv, uv, A, lc, uc) = milps[1]
-        milp_scaled = MILP(; c = c .* s, lv = lv .* s, uv = uv .* s, A, lc = lc .* s, uc = uc .* s)
+        # a feasible and bounded LP, whose bounds and objective have a different norm in each instance
+        (; A) = milps[1]
+        m, n = size(A)
+        x0, c = rand(rng, n), rand(rng, n)
+        lp(s) = MILP(;
+            c = c .* s, lv = zeros(n), uv = fill(Inf, n), A, lc = A * x0 .* s, uc = (A * x0 .+ 1) .* s,
+        )
+        s = [1.0, 10.0, 100.0][mod1.(1:nbatch, 3)]
+        milp_scaled = lp(s')
         algo_solve = PDLP(
             T, Int, matrix_type; backend, max_kkt_passes = 10^5,
             bound_objective_rescaling = CoolPDLP.BoundObjectiveRescaling(),
         )
         sol, stats = solve(milp_scaled, algo_solve)
         @test termination_status(stats) == MOI.OPTIMAL
-        sol_single, _ = solve(milps[1], algo_solve)
-        obj = objective_value(Array(sol_single.x), milps[1])
+        sol_single, stats_single = solve(lp(1.0), algo_solve)
+        @test termination_status(stats_single) == MOI.OPTIMAL
+        obj = objective_value(Array(sol_single.x), lp(1.0))
         x = Array(sol.x)
         for i in 1:nbatch
             @test objective_value(x[:, i], instance(milp_scaled, i)) ≈ s[i]^2 * obj rtol = 1.0e-2
