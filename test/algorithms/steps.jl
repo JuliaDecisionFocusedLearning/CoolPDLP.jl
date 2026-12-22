@@ -20,7 +20,7 @@ using Test
             x_new = @. clamp(x - τ * (c - $(At * y)), lv, uv)
             A_xdiff = A * (2 .* x_new .- x)
             y_new = @. y - σ * A_xdiff - σ * clamp(inv(σ) * y - A_xdiff, -uc, -lc)
-            step!(state, milp)
+            step!(state, milp, algo)
             # guard against a vacuous comparison: the iterates must move
             @test !(x_new ≈ x)
             @test state.sol.x ≈ x_new
@@ -40,7 +40,7 @@ function solve_saving_every_step!(state, milp, algo)
     while !must_terminate
         for _ in 1:algo.generic.check_every
             save_last!(state)
-            step!(state, milp)
+            step!(state, milp, algo)
         end
         must_terminate = termination_check!(state, milp, algo)
         if !must_terminate & restart_check!(state, milp, algo)

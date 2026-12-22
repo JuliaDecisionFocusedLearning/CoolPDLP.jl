@@ -170,7 +170,13 @@ function test_agreement(state, state_r; rtol, atol = 0.0)
         @testset "$field" for field in fieldnames(KKTErrors)
             err = unwrap(getfield(state.stats.err, field))
             err_r = unwrap(getfield(state_r.stats.err, field))
-            @test isapprox(err_r, err; rtol, atol)
+            # an error is a difference of terms as large as its scale (the gap is one of two
+            # objectives), so its rounding is relative to that scale, not to the error itself;
+            # each instance of a batch has its own
+            scale_field = Symbol(field, :_scale)
+            scale = hasfield(KKTErrors, scale_field) ? unwrap(getfield(state.stats.err, scale_field)) : 0.0
+            agree(a, b, s) = isapprox(a, b; rtol, atol = rtol * abs(s))
+            @test all(agree.(err_r, err, scale))
         end
     end
 
@@ -307,10 +313,10 @@ end
 
 # a quadratic objective adds products by `Q` to the steps and the KKT errors; with dense
 # matrices, a sparse `Q` stays in the CSR format of this package (see `convert_matrix`)
-const QP_ALGORITHMS = (PDHG, PDLP, HPDLP)
+const QP_ALGORITHMS = ((PDHG, (;)), (PDLP, (;)), (PDLP, (; quadratic_momentum = true)), (HPDLP, (;)))
 qp0 = MILP(read_instance(MarosMeszaros, "HS21")[1])
 
-@testset verbose = true "Quadratic program with $A and $M" for A in QP_ALGORITHMS,
+@testset verbose = true "Quadratic program with $A, $options and $M" for (A, options) in QP_ALGORITHMS,
         M in (Matrix, GPUSparseMatrixCSR)
 
     algo = CoolPDLP.Algorithm{A}(
@@ -324,10 +330,22 @@ qp0 = MILP(read_instance(MarosMeszaros, "HS21")[1])
         check_every = 50,
         record_error_history = false,
         show_progress = false,
+        options...,
     )
     state, state_r = solve_plain_and_compiled(algo, qp0, PrimalDualSolution(qp0))
     # HS21 is solved exactly: its multiplier and gap are zero in the plain run, and rounding
     # noise in the compiled one
+    test_agreement(state, state_r; rtol = 1.0e-8, atol = 1.0e-12)
+end
+
+@testset "Batched quadratic program with one scaling of Q per instance" begin
+    batch = MILP(; c = [qp0.c 30 .* qp0.c], qp0.Q, qp0.lv, qp0.uv, qp0.A, qp0.lc, qp0.uc)
+    algo = HPDLP(
+        Float64, Int32, GPUSparseMatrixCSR; backend = nothing, max_kkt_passes = 1000,
+        check_every = 50, record_error_history = false,
+    )
+    @test preprocess(batch, PrimalDualSolution(batch), algo)[1].Q isa CoolPDLP.BatchScaledMatrix
+    state, state_r = solve_plain_and_compiled(algo, batch, PrimalDualSolution(batch))
     test_agreement(state, state_r; rtol = 1.0e-8, atol = 1.0e-12)
 end
 
@@ -346,6 +364,26 @@ Base.eltype(op::OpaqueOperator) = eltype(op.A)
 KernelAbstractions.get_backend(op::OpaqueOperator) = KernelAbstractions.get_backend(op.A)
 LinearAlgebra.mul!(c, op::OpaqueOperator, b, α::Number, β::Number) = mul!(c, op.A, b, α, β)
 LinearAlgebra.mul!(c, op::OpaqueOperator, b) = mul!(c, op.A, b)
+
+@testset verbose = true "Infeasibility certificates: $A" for A in (PDHG, PDLP)
+    # one matrix, three instances: optimal, primal infeasible, dual infeasible
+    milp = MILP(;
+        c = [1.0 1.0 -1.0; 1.0 1.0 0.0], lv = zeros(2), uv = fill(Inf, 2),
+        A = sparse([1.0 1.0; 1.0 -1.0]),
+        lc = [1.0 -Inf 1.0; -Inf -Inf -Inf], uc = [Inf -1.0 Inf; 1.0 Inf Inf],
+    )
+    algo = CoolPDLP.Algorithm{A}(
+        Float64, Int32, Matrix; backend = nothing, max_kkt_passes = 10^4, record_error_history = false,
+    )
+    state, state_r = solve_plain_and_compiled(algo, milp, PrimalDualSolution(milp))
+    codes = CoolPDLP.status_code.([MOI.OPTIMAL, MOI.INFEASIBLE, MOI.DUAL_INFEASIBLE])
+    @test unwrap(state.stats.instance_status_code) == codes
+    test_agreement(state, state_r; rtol = 1.0e-8)
+    @test unwrap(state_r.stats.instance_status_code) == codes
+    @test unwrap(state_r.stats.instance_kkt_passes) == unwrap(state.stats.instance_kkt_passes)
+    @test unwrap(state_r.stats.ray.x) ≈ unwrap(state.stats.ray.x) rtol = 1.0e-8
+    @test unwrap(state_r.stats.ray.y) ≈ unwrap(state.stats.ray.y) rtol = 1.0e-8
+end
 
 @testset "Constraint matrix that is not an AbstractMatrix" begin
     algo = PDLP(
@@ -367,9 +405,10 @@ LinearAlgebra.mul!(c, op::OpaqueOperator, b) = mul!(c, op.A, b)
     # preprocessing and initialization need actual matrices, but the solve itself does not
     milp_copy, sol_copy = preprocess(milp0, sol0, algo)
     state_copy = initialize(milp_copy, sol_copy, algo; starting_time = time())
-    (; c, c0, lv, uv, A, At, lc, uc, D1, D2, int_var) = milp_copy
+    (; c, c0, lv, uv, A, At, lc, uc, D1, D2, bound_scale, obj_scale, int_var) = milp_copy
     milp_opaque = MILP(;
-        c, c0, lv, uv, A = OpaqueOperator(A), At = OpaqueOperator(At), lc, uc, D1, D2, int_var
+        c, c0, lv, uv, A = OpaqueOperator(A), At = OpaqueOperator(At), lc, uc, D1, D2,
+        bound_scale, obj_scale, int_var,
     )
     milp_r = to_rarray(milp_opaque; track_numbers = true)
     state_r = to_rarray(state_copy; track_numbers = true)

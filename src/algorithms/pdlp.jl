@@ -3,7 +3,8 @@
 
 Shortcut for [`Algorithm{PDLP}`](@ref).
 
-Unlike `Algorithm{PDLP}`, it defaults to `curtis_reid_iter = 20`, as in HPR-LP.
+On a quadratic program, the objective is linearized at the current iterate, or at the momentum point of
+PDQP with `quadratic_momentum = true` (see [`PDLPParameters`](@ref)).
 """
 abstract type PDLP <: AbstractAlgorithmKind end
 
@@ -12,7 +13,6 @@ supports_quadratic(::Algorithm{PDLP}) = true
 function (::Type{PDLP})(args...; kwargs...)
     return Algorithm{PDLP}(
         args...;
-        curtis_reid_iter = 20,
         kwargs...
     )
 end
@@ -48,7 +48,7 @@ $(TYPEDFIELDS)
         It <: IterationCounter,
         RS <: RestartStats,
         CS <: ConvergenceStats,
-        IW <: Union{Nothing, InfeasibilityWorkspace},
+        IW <: InfeasibilityWorkspace,
     } <: AbstractState{T, V}
     "current solution"
     sol::PrimalDualSolution{T, V}
@@ -105,12 +105,8 @@ function initialize(
     sol_avg = copy(sol)
     sol_avg_last = zero(sol)
     sol_restart = copy(sol)
-    # after bound and objective rescaling both norms are below one, and cuPDLPx starts from ω = 1
-    rescaled = algo.preconditioning.bound_objective_rescaling
-    ω_init = rescaled ? one(T) : primal_weight_init(milp, algo.step_size)
-    ω = batched_expand(sol.x, ω_init)
-    η, norm_A, norm_Q = initial_stepsize(milp, ω, algo.step_size)
-    step_sizes = StepSizes(; η, ω, norm_A, norm_Q)
+    ω = batched_expand(sol.x, primal_weight_init(milp, algo.step_size))
+    step_sizes = initial_stepsize(milp, ω, algo.step_size; raise_weight = true)
     scratch = Scratch(sol)
     iteration = IterationCounter(0, 0, 0)
     restart_stats = RestartStats(sol)
@@ -123,11 +119,10 @@ function initialize(
     restart_stats.err_restart = copy(err)
     same_rule = is_restart_rule(termination_rule(algo)...)
     same_rule || kkt_errors!(err, scratch, sol, milp, termination_rule(algo)...)
-    tol = algo.termination.infeasibility_tol
     # each evaluation of the initial KKT errors costs one product by `A` and one by `Aᵀ`
     extra_products = same_rule ? 2 : 4
-    stats = ConvergenceStats(err; ray = ray_buffer(sol, tol), starting_time, extra_products)
-    infeas = InfeasibilityWorkspace(sol, tol)
+    stats = ConvergenceStats(err; ray = zero(sol), starting_time, extra_products)
+    infeas = InfeasibilityWorkspace(sol)
     state = PDLPState(;
         sol, sol_last, sol_avg, sol_avg_last, sol_restart,
         step_sizes, scratch, iteration, restart_stats, stats, infeas
@@ -172,18 +167,6 @@ For PDLP, these are the last step and the displacement since the last restart.
 """
 ray_candidates(state::PDLPState) = ((state.sol, state.sol_last), (state.sol, state.sol_restart))
 
-function step!(
-        state::PDLPState{T, V},
-        milp::MILP{T},
-    ) where {T, V}
-    (; sol, step_sizes, scratch) = state
-    pdhg_update!(sol, scratch, step_sizes, milp, active_mask(state.stats))
-    state.stats.kkt_passes += 1
-    update_average!(state)
-    add_inner!(state.iteration)
-    return nothing
-end
-
 """
     step!(state::PDLPState, milp, algo)
 
@@ -195,17 +178,14 @@ stored entries for a sparse `Q`, a run-time check on the host. Under Reactant th
 baked into the traced sparse wrapper, so the branch is still resolved at trace time.
 """
 function step!(state::PDLPState, milp::MILP, algo::Algorithm{PDLP})
-    # the plain step is spelled out rather than delegated to `step!(state, milp)`: that call
-    # boxed `milp` at every KKT pass
     if isquadratic(milp.Q) && algo.specific.quadratic_momentum
         momentum_update!(state, milp, algo.step_size)
-        state.stats.kkt_passes += 1
         momentum_average!(state)
     else
         pdhg_update!(state.sol, state.scratch, state.step_sizes, milp, active_mask(state.stats))
-        state.stats.kkt_passes += 1
         update_average!(state)
     end
+    state.stats.kkt_passes += 1
     add_inner!(state.iteration)
     return nothing
 end
@@ -236,7 +216,7 @@ function momentum_update!(state::PDLPState{T}, milp::MILP, params::StepSizeParam
     θ = convert(T, k) / (k + 1)
     (; norm_A, norm_Q) = step_sizes
     scaling = params.invnorm_scaling
-    step_sizes.η = batched_apply!!(step_sizes.η, step_sizes.ω) do ω
+    step_sizes.η = batched_apply!!(step_sizes.η, step_sizes.ω, norm_Q) do ω, norm_Q
         q = norm_Q / ω
         denominator = q + sqrt(kp^2 * norm_A^2 + q^2)
         ifelse(iszero(denominator), one(ω), scaling * kp / denominator)
@@ -263,9 +243,10 @@ end
     momentum_average!(state::PDLPState)
 
 Update the aggregate iterate of PDQP, `x̄ ← (1 - β) x̄ + β x⁺` (and the same for `y`) with
-`β = 2 / (k + 2)`, in place of the step-size-weighted average of PDLP: with the momentum of
-[`momentum_update!`](@ref), `state.sol_avg` holds this aggregate, which is both the momentum
-point's anchor and the averaged candidate of the restarts and of the output.
+`β = 2 / (k + 2)`, in place of the step-size-weighted average of PDLP. With the momentum of
+[`momentum_update!`](@ref), `state.sol_avg` holds this aggregate, which anchors the momentum point
+and is the averaged candidate of the restarts. As without momentum, the reported solution is the
+current iterate `state.sol`.
 """
 function momentum_average!(state::PDLPState{T}) where {T}
     (; sol, sol_avg, step_sizes, iteration) = state
@@ -344,7 +325,7 @@ function restart_check!(
     # the four KKT errors of `best_error!!`, two products each
     state.stats.extra_products += 8
 
-    return should_restart(restart_stats, iteration, algo.restart)
+    return should_restart(restart_stats, iteration, algo.restart, active_mask(state.stats))
 end
 
 """

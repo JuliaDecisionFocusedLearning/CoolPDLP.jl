@@ -1,6 +1,6 @@
 using CoolPDLP
-using CoolPDLP: initialize, instance, restart!, step!, termination_status, hprlp_sigma,
-    hprlp_power_iteration
+using CoolPDLP: initialize, instance, restart!, step!, termination_status, hprlp_power_iteration,
+    hprlp_fixed_point_error!
 using JLArrays
 using KernelAbstractions
 using LinearAlgebra
@@ -20,7 +20,7 @@ using Test
     @test algo.preconditioning.curtis_reid_iter == 20
     @test algo.preconditioning.ruiz_iter == 10
     @test algo.preconditioning.chambolle_pock_alpha == 1.0
-    @test algo.preconditioning.bound_objective_rescaling
+    @test algo.preconditioning.bound_objective_rescaling isa CoolPDLP.BoundObjectiveRescaling
     @test algo.specific.reflection_coefficient == 1.0
     @test_throws MethodError HPRLP(; pid_kp = 0.5)
     @test occursin("HPRLP algorithm", sprint(show, algo))
@@ -32,9 +32,14 @@ end
     A = sprandn(Xoshiro(2), 30, 40, 0.3)
     λ = hprlp_power_iteration(A, sparse(A'))
     @test λ ≈ opnorm(Matrix(A))^2 rtol = 1.0e-3
+    # the tolerance is relative, so the scale of the matrix does not matter
+    @test hprlp_power_iteration(1.0e-3 * A, 1.0e-3 * sparse(A')) ≈ 1.0e-6 * λ rtol = 1.0e-10
+    @test hprlp_power_iteration(spzeros(3, 4), spzeros(4, 3)) == 0
     # stopped before the first check, it returns the initial estimate
     @test hprlp_power_iteration(A, sparse(A'); maxiter = 3) == 1
 end
+
+hprlp_sigma(args...) = CoolPDLP.hprlp_sigma(args..., HPRLP(typeof(args[2])).specific)
 
 @testset "Sigma update" begin
     # no restart: unchanged
@@ -47,6 +52,75 @@ end
     # near convergence, κ = rel_dual / rel_primal
     @test hprlp_sigma(true, 4.0, 1.0, 4.0, 0.3, 1.0e-12, 1.0e-12, 2.0, 1.0e-12, 4.0e-12, 1.0e-12) ≈ 4 * 2
     @test hprlp_sigma(true, 4.0f0, 1.0f0, 4.0f0, 0.3f0, 1.0f0, 1.0f0, 0.5f0, 1.0f0, 1.0f0, 1.0f0) isa Float32
+end
+
+@testset "Fixed-point residual and growth of λ" begin
+    # three instances sharing `A`: the first has a large enough `λ`, the other two do not, and
+    # the last one is frozen
+    m, n = 6, 9
+    rng = Xoshiro(3)
+    A = sprandn(rng, m, n, 0.6)
+    nb = 3
+    milp = MILP(;
+        c = rand(rng, n, nb), lv = zeros(n, nb), uv = fill(Inf, n, nb), A,
+        lc = zeros(m, nb), uc = ones(m, nb),
+    )
+    algo = HPRLP()
+    state = initialize(milp, PrimalDualSolution(milp), algo; starting_time = time())
+    (; U, S) = svd(Matrix(A))
+    λmax = S[1]^2
+    σ = [0.7, 1.3, 0.4]
+    λ0 = [1.5, 0.5, 0.5] .* λmax
+    state.λ .= λ0
+    state.step_sizes.η .= inv.(sqrt.(λ0))
+    state.step_sizes.ω .= state.step_sizes.η ./ σ
+    state.stats.active .= [true, true, false]
+    # along the leading singular vector, `Δx = -σ AᵀΔy` gives `‖Δ‖²_M = σ (λ - λmax) ‖Δy‖²`
+    Δy = [randn(rng, m) U[:, 1] U[:, 1]]
+    Δx = [randn(rng, n) (-σ[2] * A' * U[:, 1]) (-σ[3] * A' * U[:, 1])]
+    state.sol.x .= randn(rng, n, nb)
+    state.sol.y .= randn(rng, m, nb)
+    state.z.x .= state.sol.x .+ Δx
+    state.z.y .= state.sol.y .+ Δy
+    hprlp_fixed_point_error!(state, milp, algo.specific, true)
+
+    M = [I(n) / σ[1] A'; A σ[1] * λ0[1] * I(m)]
+    Δ = [Δx[:, 1]; Δy[:, 1]]
+    @test abs(dot(Δy[:, 1], A * Δx[:, 1])) > 0.1  # the cross term matters
+    @test state.halpern.fpe[1] ≈ sqrt(dot(Δ, M, Δ))
+    @test state.λ[1] == λ0[1]
+    # the smallest `λ` that the second one allows is `λmax`, and it grows 5% past it
+    @test state.λ[2] ≈ 1.05 * λmax
+    @test state.halpern.fpe[2] ≈ sqrt(0.05 * σ[2] * λmax)
+    @test state.λ[3] == λ0[3]
+    # the steps follow `λ`, and the penalty stays
+    @test state.step_sizes.η ≈ inv.(sqrt.(state.λ))
+    @test state.step_sizes.η ./ state.step_sizes.ω ≈ σ
+end
+
+@testset "Recovery from an underestimated λ" begin
+    milp = MILP(read_instance(Netlib, "adlittle")[1]; dataset = Netlib, name = "adlittle")
+    algo = HPRLP(; lambda_scaling = 0.8, termination_reltol = 1.0e-6, max_kkt_passes = 10^5)
+    milp_p, sol_p = preprocess(milp, PrimalDualSolution(milp), algo)
+    state = initialize(milp_p, sol_p, algo; starting_time = time())
+    λ0 = state.λ
+    solve!(state, milp_p, algo)
+    @test termination_status(state.stats) == MOI.OPTIMAL
+    @test state.λ > λ0
+    @test state.step_sizes.η ≈ inv(sqrt(state.λ))
+end
+
+@testset "Step size options" begin
+    milp = MILP(read_instance(Netlib, "afiro")[1]; dataset = Netlib, name = "afiro")
+    function λ0(; kwargs...)
+        algo = HPRLP(; kwargs...)
+        milp_p, sol_p = preprocess(milp, PrimalDualSolution(milp), algo)
+        return initialize(milp_p, sol_p, algo; starting_time = time()).λ
+    end
+    @test λ0(; lambda_scaling = 2.02) ≈ 2 * λ0()
+    # stopped before the first check, or at the first one
+    @test λ0(; spectral_norm_maxiter = 1) == 1.01
+    @test λ0(; spectral_norm_reltol = 100.0) < λ0()
 end
 
 @testset "Convergence on Netlib" begin
@@ -128,11 +202,14 @@ end
     @test termination_status(stats) == MOI.DUAL_INFEASIBLE
     _, stats = solve(infeasible, HPRLP(; max_kkt_passes = 3000, infeasibility_tol = nothing))
     @test termination_status(stats) == MOI.ITERATION_LIMIT
-    @test isnothing(stats.ray)
+    @test iszero(stats.ray.x) && iszero(stats.ray.y)
 end
 
 @testset "HPRLP σ stays finite on an exactly converged instance" begin
     # `fpe = best_fpe = 0` used to give `exp(-0.05 * 0 / 0) = NaN`
-    σ = CoolPDLP.hprlp_sigma(true, 1.0, 2.0, 1.0, 0.5, 0.0, 0.0, 0.7, 1.0e-3, 1.0e-3, 1.0e-3)
+    σ = hprlp_sigma(true, 1.0, 2.0, 1.0, 0.5, 0.0, 0.0, 0.7, 1.0e-3, 1.0e-3, 1.0e-3)
+    @test σ ≈ 0.5
+    # zero relative residuals used to give `q = 0 / 0 = NaN`
+    σ = hprlp_sigma(true, 1.0, 2.0, 1.0, 0.5, 0.0, 0.0, 0.7, 0.0, 0.0, 1.0e-12)
     @test σ ≈ 0.5
 end
