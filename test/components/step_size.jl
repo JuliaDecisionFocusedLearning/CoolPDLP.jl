@@ -36,3 +36,9 @@ end
         @test updated == ω
     end
 end
+
+@testset "Spectral norm options accept any integer type" begin
+    params = PDLP(; spectral_norm_maxiter = Int32(500)).step_size
+    @test params.spectral_norm_maxiter === 500
+    @test params.spectral_norm_restart === 32
+end
