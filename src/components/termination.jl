@@ -119,7 +119,7 @@ mutable struct ConvergenceStats{
     primal_ray_error::T
     "error of the best dual ray (certificate of primal infeasibility) found at the last check, `Inf` if none qualifies"
     dual_ray_error::T
-    "infeasibility certificates in the original (unscaled) space, filled at the end of `solve!`: `ray.x` is a primal ray (dual infeasibility) and `ray.y` a dual ray (primal infeasibility); zero when the detection is disabled"
+    "infeasibility certificates in the original (unscaled) space, filled at the end of `solve!`: `ray.x` is a primal ray (dual infeasibility) and `ray.y` a dual ray (primal infeasibility); zero for an instance whose status it does not certify"
     ray::R
     "history of KKT errors, indexed by number of KKT passes"
     error_history::Vector{Tuple{I, KKTErrors{T}}}

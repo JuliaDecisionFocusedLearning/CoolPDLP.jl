@@ -1,5 +1,5 @@
 using CoolPDLP
-using CoolPDLP: termination_status
+using CoolPDLP: initialize, preprocess, termination_status
 using GPUArraysCore: @allowscalar
 using JLArrays: JLBackend
 using KernelAbstractions: CPU
@@ -126,6 +126,8 @@ configs = [(SparseMatrixCSC, CPU()), (GPUSparseMatrixCSR, JLBackend())]
         )
         sol, stats = solve(milp, algo)
         @test termination_status(stats) == MOI.OPTIMAL
+        # the last candidates certify nothing, so they are not returned
+        @test all(iszero, stats.ray.x) && all(iszero, stats.ray.y)
     end
 end
 
@@ -234,6 +236,20 @@ end
         _, stats = solve(unbounded_lp, algo)
         @test termination_status(stats) == MOI.ITERATION_LIMIT
     end
+end
+
+@testset "Primal infeasibility comes first when both are certified" begin
+    algo = PDLP()
+    milp, sol = preprocess(infeasible_unbounded_lp, PrimalDualSolution(infeasible_unbounded_lp), algo)
+    (; stats, scratch) = initialize(milp, sol, algo; starting_time = time())
+    status!() = CoolPDLP.set_termination_status!!(stats, scratch.b1, algo.termination, Inf)
+    stats.err.primal = 1.0  # not optimal
+    stats.primal_ray_error = 0.0
+    status!()
+    @test termination_status(stats) == MOI.DUAL_INFEASIBLE
+    stats.dual_ray_error = 0.0
+    status!()
+    @test termination_status(stats) == MOI.INFEASIBLE
 end
 
 @testset "Cost of the detection" begin

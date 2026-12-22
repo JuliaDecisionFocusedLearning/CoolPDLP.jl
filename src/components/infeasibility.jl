@@ -281,13 +281,20 @@ end
 """
     export_certificate!(stats, infeas, milp)
 
-Copy the rays of `infeas` into `stats.ray`, back in the original (unscaled) space. They stay zero
-when the detection is disabled.
+Copy the rays of `infeas` into `stats.ray`, back in the original (unscaled) space. Only the ray that
+certifies the status of an instance is copied: the dual ray if it is `MOI.INFEASIBLE`, the primal ray
+if it is `MOI.DUAL_INFEASIBLE`. The others are zero.
 """
 function export_certificate!(stats::ConvergenceStats, infeas::InfeasibilityWorkspace, milp::MILP)
     (; D1, D2) = milp
     # rays are directions: the bound and objective rescaling only changes their length
-    @. stats.ray.x = D2.diag * infeas.ray.x
-    @. stats.ray.y = D1.diag * infeas.ray.y
+    status = transpose(stats.instance_status_code)
+    primal_infeasible, dual_infeasible = status_code(MOI.INFEASIBLE), status_code(MOI.DUAL_INFEASIBLE)
+    broadcast!(stats.ray.x, D2.diag, infeas.ray.x, status) do d, r, s
+        ifelse(s == dual_infeasible, d * r, zero(r))
+    end
+    broadcast!(stats.ray.y, D1.diag, infeas.ray.y, status) do d, r, s
+        ifelse(s == primal_infeasible, d * r, zero(r))
+    end
     return nothing
 end

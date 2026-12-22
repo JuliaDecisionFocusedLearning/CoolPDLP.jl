@@ -117,9 +117,8 @@ The algorithm stops when, for every instance, the KKT errors meet
 (a [`TerminationNorm`](@ref)). The default `termination_abstol = termination_reltol`
 is the purely relative criterion `error / (1 + norm) ≤ termination_reltol`.
 
-With `infeasibility_tol`, PDHG and PDLP look for infeasibility certificates at every termination
-check, and stop with `MOI.INFEASIBLE` or
-`MOI.DUAL_INFEASIBLE` once a ray's error is below it (see [`infeasibility_check!`](@ref)). These
+With `infeasibility_tol`, the algorithm looks for infeasibility certificates at every termination
+check, and stops with `MOI.INFEASIBLE` or `MOI.DUAL_INFEASIBLE` once a ray's relative error is below it (see [`infeasibility_check!`](@ref)). These
 checks cost two KKT passes each, which do not count towards `max_kkt_passes`.
 `infeasibility_tol = nothing` removes the detection altogether.
 
@@ -384,6 +383,10 @@ end
     solve!(state, milp, algo)
 
 Modify `state` in-place to solve the continuous relaxation of `milp` using the algorithm defined by `algo`.
+
+Bounds that cross (`l > u`) are not detected here, and may end in `MOI.OPTIMAL`. [`solve`](@ref) checks
+them with [`try_solve_crossed_bounds!`](@ref) first: code that calls `solve!` directly, compiled with
+Reactant for instance, should do the same, and skip `solve!` if it returns `true`.
 """
 function solve! end
 
