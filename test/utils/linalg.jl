@@ -97,6 +97,15 @@ end
     @test 1.0 <= s <= 1.05
 end
 
+@testset "Spectral norm makes progress with the shortest restart" begin
+    # with `restart = 1`, each cycle is a power step: restarting from the top left Ritz vector
+    # would give back the same start forever
+    A = randn(Xoshiro(0), 50, 80)
+    Aᵀ = Matrix(transpose(A))
+    s = @test_logs CoolPDLP.spectral_norm(A, Aᵀ; reltol = 1.0e-2, maxiter = 1000, restart = 1)
+    @test s ≈ opnorm(A, 2) rtol = 1.0e-3
+end
+
 @testset "Spectral norm converges after restarting, on CPU and JLArrays" begin
     using Adapt: adapt
     using JLArrays: JLArrays, JLBackend

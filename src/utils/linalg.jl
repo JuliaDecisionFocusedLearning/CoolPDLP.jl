@@ -202,9 +202,10 @@ Return an iterative estimate `σ` of the spectral norm `‖K‖₂`, from a dete
 with at most `maxiter` products by `K` and `maxiter + cld(maxiter, restart)` by `Kᵀ`, accepted
 once `K` has a singular value within `reltol * σ` of it. `maxiter ≥ 1` should be chosen
 independently of the size of `K` (#95). Golub–Kahan restarts every `restart ≥ 1` steps, which
-bounds its memory to `restart + 1` vectors of length `m` and `restart + 1` of length `n`.
+bounds its live memory to `restart + 2` vectors of length `m` and `restart + 1` of length `n`.
 
 On non-convergence, warn and return the estimate `σ + residual`, inflated by the residual bound.
+Neither estimate is a guaranteed upper bound on `‖K‖₂` (see below).
 
 # Method
 
@@ -223,15 +224,22 @@ satisfy `Kᵀ ũ = σ ṽ` and `K ṽ - σ ũ = βₖ₊₁ qₖ uₖ₊₁`, so
 `r = βₖ₊₁ |qₖ|`. Since `(K ṽ, Kᵀ ũ)` is within `r` of `σ (ũ, ṽ)`, `K` has a singular value in
 `[σ - r, σ + r]`: we stop once `r ≤ reltol * σ`, and `σ + r` is an upper bound on that singular
 value otherwise. All of this holds in exact arithmetic: without reorthogonalization, `Uₖ₊₁` and
-`Vₖ` slowly lose their orthogonality in floating point, which the restarts keep in check. This
-is not a bound on `‖K‖₂` itself, since a start orthogonal to its top singular vectors never sees
-it, which the pseudorandom start (drawn from a fixed seed) makes improbable.
+`Vₖ` slowly lose their orthogonality in floating point. The restarts keep this in check in
+`Float32` and above, but in `Float16` the estimate can miss `reltol` without a warning.
+
+This is not a bound on `‖K‖₂` itself, since the singular value found may be a smaller one. A start
+orthogonal to the top singular vectors never sees them, which the pseudorandom start (drawn from
+a fixed seed) makes improbable. A start with only a small component along them needs a few steps
+to amplify it, so a `restart` of a few steps, which tests the residual that early, is riskier.
 
 The cost of `k` steps is `k` products by `K` and `k + 1` by `Kᵀ`, `O(k (m + n))` storage and a
 `k × k` bidiagonal SVD with singular vectors, in `O(k³)`. To keep the storage bounded, after
-`restart` steps we start again from the current top left Ritz vector `ũ = Uₖ p` (an explicit
-restart). This keeps the best direction found so far, and the convergence of the next cycle
-starts from it.
+`restart` steps we start again (an explicit restart) from the direction of
+
+    K ṽ = σ Uₖ p + βₖ₊₁ qₖ uₖ₊₁,
+
+which needs no further product. This is a power step `K Kᵀ ũ` on the best direction found so far,
+so every cycle makes progress, whereas `ũ` itself would give back `u₁` for `restart = 1`.
 """
 function spectral_norm(
         K::AbstractMatrix{<:Number},
@@ -254,7 +262,7 @@ function spectral_norm(
         )
     end
     b = copyto!(allocate(get_backend(K), T, m), randn(StableRNG(0), T, m))
-    b′ = similar(b, min(restart, maxiter))
+    b′ = similar(b, min(restart, maxiter) + 1)
     σ, residual = zero(T), typemax(T)
     for start in 1:restart:maxiter
         # one cycle of `k ≤ restart` Golub–Kahan steps from `b`, which `golub_kahan` normalizes
@@ -269,12 +277,13 @@ function spectral_norm(
         # top Ritz value `σ` and its residual `βₖ₊₁ |qₖ|`, with `βₖ₊₁ = nz[2k]`
         σ, residual = T(F.S[i]), nz[2k] * T(abs(F.V[k, i]))
         residual <= reltol * σ && return σ
-        # restart from the top left Ritz vector `Uₖ p`, with `p` column `i` of `P`
-        copyto!(b′, 1, T.(view(F.U, :, i)), 1, k)
-        mul!(b, view(U, :, 1:k), view(b′, 1:k))
+        # restart from `K ṽ = Uₖ₊₁ L̄ₖ q`, with `L̄ₖ q = (σ p, βₖ₊₁ qₖ)` and `p` column `i` of `P`,
+        # divided by `σ` to keep it of order one
+        copyto!(b′, 1, T[view(F.U, :, i); nz[2k] * F.V[k, i] / σ], 1, k + 1)
+        mul!(b, view(U, :, 1:(k + 1)), view(b′, 1:(k + 1)))
     end
     estimate = σ + residual
-    @warn "Spectral norm estimate did not converge within $maxiter iterations (residual $residual > $(reltol * σ)), using the inflated estimate $estimate"
+    @warn "Spectral norm estimate did not converge within $maxiter iterations (residual $residual > $(reltol * σ)), using the inflated estimate $estimate, which may still be below the norm"
     return estimate
 end
 

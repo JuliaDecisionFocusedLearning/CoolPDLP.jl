@@ -160,8 +160,8 @@ function Algorithm{A}(
         primal_weight_damping = _T(primal_weight_damping),
         zero_tol = _T(zero_tol),
         spectral_norm_reltol = _T(spectral_norm_reltol),
-        spectral_norm_maxiter,
-        spectral_norm_restart,
+        spectral_norm_maxiter = Int(spectral_norm_maxiter),
+        spectral_norm_restart = Int(spectral_norm_restart),
     )
     restart = RestartParameters(;
         sufficient_decay = _T(sufficient_decay),
