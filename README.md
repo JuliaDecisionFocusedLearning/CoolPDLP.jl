@@ -43,8 +43,18 @@ model = Model(CoolPDLP.Optimizer)
 # Set `matrix_type` and `backend` to use GPU:
 set_attribute(model, "matrix_type", cuSPARSE.CuSparseMatrixCSR)
 set_attribute(model, "backend", CUDABackend())
+# Set `algorithm` to use another algorithm than `PDLP`:
+set_attribute(model, "algorithm", CoolPDLP.HPDLP)
 # Build and solve model as usual
 ```
+
+## Algorithms
+
+| Algorithm | Method |
+| --- | --- |
+| `PDHG` | plain primal-dual hybrid gradient |
+| `PDLP` (default) | restarted averaged PDHG, as in PDLP and cuPDLP |
+| `HPDLP` | reflected restarted Halpern PDHG, as in cuPDLPx |
 
 ## Why a new package?
 
@@ -77,7 +87,7 @@ Because the array type returned by OpenCL can change dynamically, [`DispatchDoct
 A whole solve can be compiled with [`Reactant.jl`](https://github.com/EnzymeAD/Reactant.jl): convert the problem, the state and the algorithm with `Reactant.to_rarray(x; track_numbers = true)`, then compile `solve!` with `Reactant.@compile`.
 
 - With the custom sparse formats (`GPUSparseMatrixCOO`, `GPUSparseMatrixCSR`, `GPUSparseMatrixELL`), `CUDA.jl` must be loaded on every Reactant backend, CPU included, because Reactant compiles their kernels through it.
-- Some parameters are compile-time constants, because they shape the compiled program itself: `check_every`, `record_error_history`, `show_progress` and `time_limit`, as well as the conversion parameters (types and backend). Their values are baked into the compiled `solve!`. **Calling it with an algorithm where they differ raises no error and does not recompile: the values from compilation time are silently used.** To change them, compile `solve!` again. The other parameters, like `termination_reltol` and `max_kkt_passes`, are traced, so they can change without recompiling.
+- Some parameters are compile-time constants, because they shape the compiled program itself: `check_every`, `record_error_history`, `show_progress`, `time_limit`, `termination_norm` and `bound_multiplier`, as well as the conversion parameters (types and backend). Their values are baked into the compiled `solve!`. **Calling it with an algorithm where they differ raises no error and does not recompile: the values from compilation time are silently used.** To change them, compile `solve!` again. The other parameters, like `termination_reltol` and `max_kkt_passes`, are traced, so they can change without recompiling.
 - On AArch64 (e.g. Apple Silicon), 32-bit ARM and PPC64 machines, Julia cannot build a clock-reading callback, so a finite `time_limit` is not enforced there (a warning says so).
 
 ## References
