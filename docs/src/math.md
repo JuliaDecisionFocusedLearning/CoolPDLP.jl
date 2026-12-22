@@ -262,7 +262,7 @@ Restarts always compare errors in the $\ell_2$ norm.
 
 With `bound_multiplier = FiniteBounds()` (the default, as in Applegate et al. 2021), the multiplier $z$ of the variable bounds is the part of the reduced cost $c - A^\top y$ whose sign a finite bound allows, wherever $x$ is.
 For a problem whose variables are all boxed, the dual residual is therefore zero for every $y$, and the complementarity violation $z (x - \text{bound})$ only enters the gap, where it can cancel against $y^\top (Ax - b)$ when $x$ is infeasible.
-`bound_multiplier = ActiveBounds()` keeps a reduced cost in $z$ only where $x$ is on the matching bound and counts it in the dual residual elsewhere.
+`bound_multiplier = ActiveBounds()` keeps a reduced cost in $z$ only where $x$ is on the matching bound and counts it in the dual residual elsewhere (`"finite"` and `"active"` through MOI).
 It is the default of `HPDLP`: its primal weight controller reads the ratio of the dual and primal residuals, which must not vanish structurally.
 
 ## Infeasibility detection
@@ -279,7 +279,7 @@ At every termination check, CoolPDLP tests two candidates, which only reuse iter
 - the normalized iterate, unnormalized: $z^k$ itself for PDHG, and the displacement $z^k - z^{\text{restart}}$ since the last restart for PDLP, since a restart moves the iterate and the displacement since the start would mix several restart cycles.
 
 The normalized average is not tested, since the average is reset at every restart of PDLP.
-Each candidate is first projected onto the sign conditions of a ray below, then its error is measured on the original problem.
+Each candidate is first projected onto the sign conditions of a ray below, then its error is measured on both the original and the preconditioned problem, and the larger of the two is kept.
 
 ### Certificates
 
@@ -306,8 +306,10 @@ Then, from any feasible $x$, every $x + t d$ with $t \ge 0$ is feasible and its 
 
 ### Errors
 
-The error of a candidate is the norm of its violation of these cone conditions, divided by its objective ($p(y; \ell_c, u_c) + p(r; \ell_v, u_v)$ or $-c^\top d$), which does not depend on its length.
-A candidate qualifies only if its objective is at least `infeasibility_tol` times the sum of the absolute values of its terms, which rules out rounding noise.
+The error of a candidate is the norm of its violation of these cone conditions, divided by its objective ($p(y; \ell_c, u_c) + p(r; \ell_v, u_v)$ or $-c^\top d$), which does not depend on its length, and multiplied by the scale $s$ of the data in that objective.
+For a primal ray, $s = 1 + \|c\|$. For a dual ray, $s$ is $1 + \|b\|$, with $b$ the constraint bounds as in the KKT errors, plus the mean magnitude of the variable bounds that $r$ pairs with, $\sum_i |p(r_i; \ell_{v,i}, u_{v,i})| / \|r\|$.
+Without $s$, the error of any candidate would shrink as the bounds or costs grow: if $x$ is feasible, the violation divided by the objective is only known to be at least $1/\|x\|$.
+A candidate qualifies only if its objective is at least `infeasibility_tol` times the sum of the absolute values of its terms, so an infeasibility that small relative to the data is not reported.
 An instance is `MOI.INFEASIBLE` (resp. `MOI.DUAL_INFEASIBLE`) once that error is at most `infeasibility_tol` (default $\sqrt{\epsilon}$, about $1.5 \cdot 10^{-8}$ in `Float64`), optimality taking precedence, then primal infeasibility.
 The certificates are returned in `stats.ray`, in the original space: `stats.ray.y` for primal infeasibility, `stats.ray.x` for dual infeasibility.
 
@@ -361,9 +363,9 @@ The method is that of [Chen, Sun, Yuan, Zhang & Zhao (2025)](https://doi.org/10.
 
 | | paper | `HPRLP()` |
 |---|---|---|
-| $\lambda$ | power method | 1.01 × power method, grown on the fly when $\|\Delta\|_M^2 < 0$ (never for a frozen instance) |
+| $\lambda$ | power method | 1.01 × power method (relative tolerance, absolute in the released code), grown on the fly when $\|\Delta\|_M^2 < 0$ (never for a frozen instance) |
 | $\sigma_0$ | 1 | $\|b\|/\|c\|$ of the scaled problem |
-| $\sigma$ update | $\|\Delta x\|/(\|\Delta y\|\sqrt\lambda)$ | blended in log space with the $\sigma$ of the best residual, plus a correction near $10^{-9}$ |
+| $\sigma$ update | $\|\Delta x\|/(\|\Delta y\|\sqrt\lambda)$ | blended in log space with the $\sigma$ of the best residual, plus a correction near $10^{-9}$; reset to 1 when $\|\Delta x\|$ or $\|\Delta y\|$ leaves $(10^{-16}, 10^{12})$, as in the paper, but not when the ratio of the relative dual and primal errors leaves $(10^{-8}, 10^8)$, as in the released code |
 | first check | rule-based | always restarts |
 | preconditioning | Ruiz 10 + Pock-Chambolle ($\alpha = 1$) + $b, c$ scaling | Curtis–Reid 20 first, as in the released code, then the same, with `BoundObjectiveRescaling()` for the $b, c$ scaling |
 | termination | every 150 steps | same |

@@ -143,6 +143,14 @@ function instance(stats::HalpernStats, i::Int)
 end
 
 """
+    AbstractHalpernState{T, V} <: AbstractState{T, V}
+
+State of an algorithm that shares the outer loop of [`HPDLP`](@ref): it has a `check_pass!` method
+and a `halpern::HalpernStats` field.
+"""
+abstract type AbstractHalpernState{T, V} <: AbstractState{T, V} end
+
+"""
     HPDLPState
 
 # Fields
@@ -157,7 +165,7 @@ $(TYPEDFIELDS)
         HS <: HalpernStats,
         CS <: ConvergenceStats,
         IW <: InfeasibilityWorkspace,
-    } <: AbstractState{T, V}
+    } <: AbstractHalpernState{T, V}
     "PDHG image `T(z)` of the Halpern iterate before the last step, which is the reported solution"
     sol::PrimalDualSolution{T, V}
     "current Halpern iterate `z`"
@@ -233,22 +241,22 @@ function initialize(
 end
 
 """
-    solve!(state::HPDLPState, milp, algo)
+    solve!(state::AbstractHalpernState, milp, algo)
 
-Run reflected restarted Halpern PDHG until termination.
+Run a reflected restarted Halpern algorithm until termination, one `check_pass!` at a time.
 
 Each block of `check_every` steps measures the fixed-point residual on its first step (to
 seed the reference residual of the instances which just restarted) and on its last one (for
 the restart decision), then checks termination and restarts the instances which need it.
 """
 function solve!(
-        state::HPDLPState,
+        state::AbstractHalpernState,
         milp::MILP,
-        algo::Algorithm{HPDLP}
-    )
+        algo::Algorithm{A}
+    ) where {A}
     check_every = algo.generic.check_every
-    check_every >= 2 || throw(ArgumentError("HPDLP needs `check_every >= 2`, got $check_every"))
-    prog = init_progress("HPDLP iterations:", algo.generic.show_progress)
+    check_every >= 2 || throw(ArgumentError("$(nameof(A)) needs `check_every >= 2`, got $check_every"))
+    prog = init_progress("Halpern iterations:", algo.generic.show_progress)
     must_terminate = false
     @trace while !must_terminate
         must_terminate = check_pass!(state, milp, algo, prog)
@@ -353,7 +361,8 @@ by the step size `η`, column by column, into `dest`:
     ω ‖Δx‖² + ‖Δy‖² / ω + 2η ⟨Δx, Aᵀ Δy⟩
 
 PDHG is a proximal point step in the metric `[I/τ  Aᵀ; A  I/σ]` (with the sign convention of `y`
-in this package). The square is clamped below so that rounding cannot make it negative.
+in this package). The square is clamped at zero. Rounding can make it negative near a fixed point,
+but so can a step size above `1 / ‖A‖`, for which this is no longer a norm.
 """
 function fixed_point_error!!(
         dest::BatchedNumber, scratch::Scratch,
@@ -446,6 +455,17 @@ function restart!(state::HPDLPState{T}, milp::MILP, algo::Algorithm{HPDLP}) wher
     pid_update!(halpern, step_sizes, scratch, sol, z_anchor, stats.err, algo.specific)
     batched_select!(z_anchor, restart, sol)
     batched_select!(z, restart, sol)
+    finish_restart!(halpern)
+    return nothing
+end
+
+"""
+    finish_restart!(halpern)
+
+Reset the Halpern counters of the instances which just restarted.
+"""
+function finish_restart!(halpern::HalpernStats)
+    (; restart) = halpern
     halpern.inner = batched_apply!!(halpern.inner, restart, halpern.inner) do r, k
         ifelse(r, zero(k), k)
     end
@@ -486,8 +506,10 @@ function pid_update!(
         halpern.pid_valid, restart, Δx, Δy, primal, primal_scale, dual, dual_scale,
     ) do r, Δx, Δy, p, ps, d, ds
         ratio = (d / ds) / (p / ps)
-        r & (Δx > 1.0e-16) & (Δy > 1.0e-16) & (Δx < 1.0e12) & (Δy < 1.0e12) &
-            (ratio > 1.0e-8) & (ratio < 1.0e8)
+        # converted, since comparing with a `Float64` literal promotes, which some GPUs do not support
+        small, large = oftype(ratio, 1.0e-16), oftype(ratio, 1.0e12)
+        r & (Δx > small) & (Δy > small) & (Δx < large) & (Δy < large) &
+            (ratio > oftype(ratio, 1.0e-8)) & (ratio < oftype(ratio, 1.0e8))
     end
     halpern.pid_error = batched_apply!!(
         halpern.pid_error, Δx, Δy, step_sizes.ω,

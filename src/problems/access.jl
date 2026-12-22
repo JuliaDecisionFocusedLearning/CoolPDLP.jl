@@ -1,7 +1,8 @@
-# The only functions through which HPRLP and HSDPDLP read the problem. They dispatch on the
-# problem, so that a structured problem type can later provide its own data and products
-# (a matrix-free operator, say) without touching the algorithms. Their names are kept private:
-# a public interface for custom problem types would replace them.
+# The functions through which the iterations of HPRLP and HSDPDLP read the problem. They dispatch on
+# the problem, so that a structured problem type can later provide its own data and products
+# (a matrix-free operator, say). The checks shared with the other algorithms (`kkt_errors!`,
+# `infeasibility_check!`) and the setup still read the fields of a `MILP`. The names are kept
+# private: a public interface for custom problem types would replace them.
 
 "Objective vector `c`, with one column per instance of a batch."
 lp_objective(milp::MILP) = milp.c
