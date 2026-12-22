@@ -120,6 +120,9 @@ relative(err::KKTErrors) = relative!!(batched_similar(err.primal), err)
     absolute!!(dest, err, ω)
 
 Compute the absolute KKT error for primal weight `ω`, column by column, into `dest`.
+
+The errors in `err` are those of the original problem, while `ω` weights the iterates of the
+preconditioned one.
 """
 function absolute!!(dest::BatchedNumber, err::KKTErrors, ω::BatchedNumber)
     (; primal, dual, gap) = err

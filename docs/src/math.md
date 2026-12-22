@@ -279,7 +279,7 @@ At every termination check, CoolPDLP tests two candidates, which only reuse iter
 - the normalized iterate, unnormalized: $z^k$ itself for PDHG, and the displacement $z^k - z^{\text{restart}}$ since the last restart for PDLP, since a restart moves the iterate and the displacement since the start would mix several restart cycles.
 
 The normalized average is not tested, since the average is reset at every restart of PDLP.
-Each candidate is first projected onto the sign conditions of a ray below, then its error is measured on the original problem.
+Each candidate is first projected onto the sign conditions of a ray below, then its error is measured on both the original and the preconditioned problem, and the larger of the two is kept.
 
 ### Certificates
 
@@ -306,8 +306,10 @@ Then, from any feasible $x$, every $x + t d$ with $t \ge 0$ is feasible and its 
 
 ### Errors
 
-The error of a candidate is the norm of its violation of these cone conditions, divided by its objective ($p(y; \ell_c, u_c) + p(r; \ell_v, u_v)$ or $-c^\top d$), which does not depend on its length.
-A candidate qualifies only if its objective is at least `infeasibility_tol` times the sum of the absolute values of its terms, which rules out rounding noise.
+The error of a candidate is the norm of its violation of these cone conditions, divided by its objective ($p(y; \ell_c, u_c) + p(r; \ell_v, u_v)$ or $-c^\top d$), which does not depend on its length, and multiplied by the scale $s$ of the data in that objective.
+For a primal ray, $s = 1 + \|c\|$. For a dual ray, $s$ is $1 + \|b\|$, with $b$ the constraint bounds as in the KKT errors, plus the mean magnitude of the variable bounds that $r$ pairs with, $\sum_i |p(r_i; \ell_{v,i}, u_{v,i})| / \|r\|$.
+Without $s$, the error of any candidate would shrink as the bounds or costs grow: if $x$ is feasible, the violation divided by the objective is only known to be at least $1/\|x\|$.
+A candidate qualifies only if its objective is at least `infeasibility_tol` times the sum of the absolute values of its terms, so an infeasibility that small relative to the data is not reported.
 An instance is `MOI.INFEASIBLE` (resp. `MOI.DUAL_INFEASIBLE`) once that error is at most `infeasibility_tol` (default $\sqrt{\epsilon}$, about $1.5 \cdot 10^{-8}$ in `Float64`), optimality taking precedence, then primal infeasibility.
 The certificates are returned in `stats.ray`, in the original space: `stats.ray.y` for primal infeasibility, `stats.ray.x` for dual infeasibility.
 
