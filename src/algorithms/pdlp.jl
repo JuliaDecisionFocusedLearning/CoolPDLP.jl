@@ -2,8 +2,6 @@
     PDLP(args...; kwargs...)
 
 Shortcut for [`Algorithm{PDLP}`](@ref).
-
-Unlike `Algorithm{PDLP}`, it defaults to `curtis_reid_iter = 20`, as in HPR-LP.
 """
 abstract type PDLP <: AbstractAlgorithmKind end
 
@@ -12,7 +10,6 @@ supports_quadratic(::Algorithm{PDLP}) = true
 function (::Type{PDLP})(args...; kwargs...)
     return Algorithm{PDLP}(
         args...;
-        curtis_reid_iter = 20,
         kwargs...
     )
 end
@@ -32,7 +29,7 @@ $(TYPEDFIELDS)
         It <: IterationCounter,
         RS <: RestartStats,
         CS <: ConvergenceStats,
-        IW <: Union{Nothing, InfeasibilityWorkspace},
+        IW <: InfeasibilityWorkspace,
     } <: AbstractState{T, V}
     "current solution"
     sol::PrimalDualSolution{T, V}
@@ -76,8 +73,8 @@ function instance(state::PDLPState, i::Int)
 end
 
 # whether the termination check measures the KKT errors as the restart criterion does
-is_restart_rule(::TerminationNorm, ::BoundMultiplier) = false
-is_restart_rule(::L2Norm, ::FiniteBounds) = true
+is_restart_rule(::Val, ::TerminationNorm, ::BoundMultiplier) = false
+is_restart_rule(::Val, ::L2Norm, ::FiniteBounds) = true
 
 function initialize(
         milp::MILP{T},
@@ -89,12 +86,8 @@ function initialize(
     sol_avg = copy(sol)
     sol_avg_last = zero(sol)
     sol_restart = copy(sol)
-    # after bound and objective rescaling both norms are below one, and cuPDLPx starts from ω = 1
-    rescaled = algo.preconditioning.bound_objective_rescaling
-    ω_init = rescaled ? one(T) : primal_weight_init(milp, algo.step_size)
-    ω = batched_expand(sol.x, ω_init)
-    η, norm_A, norm_Q = initial_stepsize(milp, ω, algo.step_size)
-    step_sizes = StepSizes(; η, ω, norm_A, norm_Q)
+    ω = batched_expand(sol.x, primal_weight_init(milp, algo.step_size))
+    step_sizes = initial_stepsize(milp, ω, algo.step_size; raise_weight = true)
     scratch = Scratch(sol)
     iteration = IterationCounter(0, 0, 0)
     restart_stats = RestartStats(sol)
@@ -102,16 +95,16 @@ function initialize(
     # of the restart point without recomputing them, so both must be filled already.
     err = KKTErrors(sol)
     kkt_errors!(err, scratch, sol, milp, algo.termination.relative_kkt, L2Norm(), FiniteBounds())
-    # Restarts stay in L2 with finite-bound multipliers whatever the termination settings are: PDLP's decay factors in
-    # `should_restart` assume it, and the stopping test alone must not change the iterates.
+    # Restarts stay in L2 with finite-bound multipliers whatever the norm and the multipliers of the stopping test are,
+    # since PDLP's decay factors in `should_restart` assume it. They do follow `relative_kkt`, because PDQP restarts on
+    # its own relative errors (see `absolute!!`).
     restart_stats.err_restart = copy(err)
     same_rule = is_restart_rule(termination_rule(algo)...)
-    same_rule || kkt_errors!(err, scratch, sol, milp, algo.termination.relative_kkt, termination_rule(algo)...)
-    tol = algo.termination.infeasibility_tol
+    same_rule || kkt_errors!(err, scratch, sol, milp, termination_rule(algo)...)
     # each evaluation of the initial KKT errors costs one product by `A` and one by `Aᵀ`
     extra_products = same_rule ? 2 : 4
-    stats = ConvergenceStats(err; ray = ray_buffer(sol, tol), starting_time, extra_products)
-    infeas = InfeasibilityWorkspace(sol, tol)
+    stats = ConvergenceStats(err; ray = zero(sol), starting_time, extra_products)
+    infeas = InfeasibilityWorkspace(sol)
     state = PDLPState(;
         sol, sol_last, sol_avg, sol_avg_last, sol_restart,
         step_sizes, scratch, iteration, restart_stats, stats, infeas
@@ -234,7 +227,7 @@ function restart_check!(
     # the four KKT errors of `best_error!!`, two products each
     state.stats.extra_products += 8
 
-    return should_restart(restart_stats, iteration, algo.restart)
+    return should_restart(restart_stats, iteration, algo.restart, active_mask(state.stats))
 end
 
 """

@@ -7,13 +7,15 @@ Programming", 2025, [arXiv:2507.14051](https://arxiv.org/abs/2507.14051).
 
 Its defaults are: step size `0.998 / ‖A‖₂` (as in the paper), reflection coefficient `1`,
 restarts on the fixed-point residual with decays `0.2` (sufficient), `0.5` (necessary) and
-`0.36` (artificial), PID primal weight control, a check every `200` iterations and
-`curtis_reid_iter = 20` Curtis-Reid iterations, which save KKT passes on Netlib.
-`bound_objective_rescaling` stays off: it costs about 15 % more KKT passes on a Netlib sample
-at `1e-6`.
+`0.36` (artificial), PID primal weight control and a check every `200` iterations. The
+preconditioning is that of the paper: `10` Ruiz passes, Pock-Chambolle with `α = 1`, then bound
+and objective rescaling, without the `12` geometric-mean passes that the paper runs first.
 
-The reflected step is `γ (2T(z) - z) + (1 - γ) z`, so `reflection_coefficient = 1` is the fully
-reflected step and `1/2` is plain Halpern on `T`.
+As in the paper, the reflected step is `(1 + γ) T(z) - γ z` with `γ ∈ [0, 1]`, so
+`reflection_coefficient = 1` is the fully reflected step and `0` is plain Halpern on `T`. (The
+cuPDLPx code parametrizes it as `γ (2T(z) - z) + (1 - γ) z` instead, where `1/2` is plain Halpern.)
+
+The active-set step size boost of the paper (Section 3.4) is not implemented.
 
 Unlike [`PDLP`](@ref), every instance of a batch restarts on its own, so
 `restart_batch_aggregation` is ignored.
@@ -21,8 +23,8 @@ Unlike [`PDLP`](@ref), every instance of a batch restarts on its own, so
 Its default `bound_multiplier` is [`ActiveBounds`](@ref): the primal weight controller reads
 the ratio of the relative dual and primal residuals, and with [`FiniteBounds`](@ref) the dual
 residual is zero for every iterate of a problem whose variables are all boxed, so the primal
-weight never moves there. `bound_multiplier = FiniteBounds()` gives back the termination
-criterion of the paper.
+weight never moves there. cuPDLPx avoids this too: it takes the reduced costs from the
+projection of its primal step, so they only act where a variable is on a bound, as here.
 """
 abstract type HPDLP <: AbstractAlgorithmKind end
 
@@ -34,8 +36,8 @@ function (::Type{HPDLP})(args...; kwargs...)
         invnorm_scaling = 0.998,
         necessary_decay = 0.5,
         check_every = 200,
-        curtis_reid_iter = 20,
         bound_multiplier = ActiveBounds(),
+        bound_objective_rescaling = BoundObjectiveRescaling(),
         kwargs...
     )
 end
@@ -50,7 +52,7 @@ Parameters of [`HPDLP`](@ref) that the other algorithms do not read.
 $(TYPEDFIELDS)
 """
 struct HalpernParameters{T <: Number}
-    "reflection coefficient `γ` of the Halpern iteration (`1` is fully reflected, `1/2` is plain Halpern on the PDHG operator)"
+    "reflection coefficient `γ` of the Halpern iteration (`1` is fully reflected, `0` is plain Halpern on the PDHG operator)"
     reflection_coefficient::T
     "proportional gain of the PID primal weight controller"
     pid_kp::T
@@ -98,6 +100,8 @@ mutable struct HalpernStats{T <: BatchedNumber, B <: BatchedNumber, I <: Number}
     fpe_pending::B
     "whether the instance restarted at the last check"
     restart::B
+    "whether the PID update applied at the last restart, rather than the fallback to `best_ω`"
+    pid_valid::B
     "discounted sum of the PID errors"
     pid_error_sum::T
     "PID error at the last restart"
@@ -115,7 +119,7 @@ function HalpernStats(sol::PrimalDualSolution{T}, ω::BatchedNumber) where {T}
     return HalpernStats(
         num(0), 0, num(0),
         num(Inf), num(Inf), num(Inf),
-        batched_expand(sol.x, true), batched_expand(sol.x, false),
+        batched_expand(sol.x, true), batched_expand(sol.x, false), batched_expand(sol.x, false),
         num(0), num(0), num(0),
         copy(ω), num(Inf),
     )
@@ -131,6 +135,7 @@ function instance(stats::HalpernStats, i::Int)
         instance_num(stats.fpe_last, i),
         instance_num(stats.fpe_pending, i),
         instance_num(stats.restart, i),
+        instance_num(stats.pid_valid, i),
         instance_num(stats.pid_error_sum, i),
         instance_num(stats.pid_last_error, i),
         instance_num(stats.pid_error, i),
@@ -138,6 +143,14 @@ function instance(stats::HalpernStats, i::Int)
         instance_num(stats.best_gap, i),
     )
 end
+
+"""
+    AbstractHalpernState{T, V} <: AbstractState{T, V}
+
+State of an algorithm that shares the outer loop of [`HPDLP`](@ref): it has a `check_pass!` method
+and a `halpern::HalpernStats` field.
+"""
+abstract type AbstractHalpernState{T, V} <: AbstractState{T, V} end
 
 """
     HPDLPState
@@ -153,8 +166,8 @@ $(TYPEDFIELDS)
         Sc <: Scratch,
         HS <: HalpernStats,
         CS <: ConvergenceStats,
-        IW <: Union{Nothing, InfeasibilityWorkspace},
-    } <: AbstractState{T, V}
+        IW <: InfeasibilityWorkspace,
+    } <: AbstractHalpernState{T, V}
     "PDHG image `T(z)` of the Halpern iterate before the last step, which is the reported solution"
     sol::PrimalDualSolution{T, V}
     "current Halpern iterate `z`"
@@ -188,6 +201,14 @@ function instance(state::HPDLPState, i::Int)
 end
 
 
+"""
+    is_rescaled(milp)
+
+Whether the [`Preconditioner`](@ref) of `milp` rescaled its bounds or its objective (see
+[`BoundObjectiveRescaling`](@ref)), for at least one instance.
+"""
+is_rescaled(milp::MILP) = !(all(isone, milp.bound_scale) && all(isone, milp.obj_scale))
+
 function initialize(
         milp::MILP{T},
         sol::PrimalDualSolution{T, V},
@@ -196,47 +217,47 @@ function initialize(
     ) where {T, V}
     z = copy(sol)
     z_anchor = copy(sol)
-    # after bound and objective rescaling, both norms are below one, so start from ω = 1
-    ω_init = if algo.preconditioning.bound_objective_rescaling
+    # as in cuPDLPx, a problem whose bounds and objective were rescaled (both norms are then
+    # below one) starts from ω = 1. This reads the problem, not the setting of `algo`, which a
+    # problem built otherwise than by `preprocess` does not follow
+    ω_init = if is_rescaled(milp)
         one(T)
     else
         primal_weight_init(milp, algo.step_size)
     end
     ω = batched_expand(sol.x, ω_init)
-    η, norm_A, norm_Q = initial_stepsize(milp, ω, algo.step_size)
-    step_sizes = StepSizes(; η, ω, norm_A, norm_Q)
+    step_sizes = initial_stepsize(milp, ω, algo.step_size; raise_weight = true)
     scratch = Scratch(sol)
-    halpern = HalpernStats(sol, ω)
+    halpern = HalpernStats(sol, step_sizes.ω)
     # the error history is seeded with the starting point, so its errors must be filled already
     err = KKTErrors(sol)
-    kkt_errors!(err, scratch, sol, milp, algo.termination.relative_kkt, termination_rule(algo)...)
-    tol = algo.termination.infeasibility_tol
+    kkt_errors!(err, scratch, sol, milp, termination_rule(algo)...)
     # the initial KKT errors cost one product by `A` and one by `Aᵀ`
     stats = ConvergenceStats(
-        err; ray = ray_buffer(sol, tol), starting_time,
-        extra_products = kkt_products(algo.termination.relative_kkt),
+        err; ray = zero(sol), starting_time,
+        extra_products = 2,
     )
-    infeas = InfeasibilityWorkspace(sol, tol)
+    infeas = InfeasibilityWorkspace(sol)
     return HPDLPState(; sol, z, z_anchor, step_sizes, scratch, halpern, stats, infeas)
 end
 
 """
-    solve!(state::HPDLPState, milp, algo)
+    solve!(state::AbstractHalpernState, milp, algo)
 
-Run reflected restarted Halpern PDHG until termination.
+Run a reflected restarted Halpern algorithm until termination, one `check_pass!` at a time.
 
 Each block of `check_every` steps measures the fixed-point residual on its first step (to
 seed the reference residual of the instances which just restarted) and on its last one (for
 the restart decision), then checks termination and restarts the instances which need it.
 """
 function solve!(
-        state::HPDLPState,
+        state::AbstractHalpernState,
         milp::MILP,
-        algo::Algorithm{HPDLP}
-    )
+        algo::Algorithm{A}
+    ) where {A}
     check_every = algo.generic.check_every
-    check_every >= 2 || throw(ArgumentError("HPDLP needs `check_every >= 2`, got $check_every"))
-    prog = init_progress("HPDLP iterations:", algo.generic.show_progress)
+    check_every >= 2 || throw(ArgumentError("$(nameof(A)) needs `check_every >= 2`, got $check_every"))
+    prog = init_progress("Halpern iterations:", algo.generic.show_progress)
     must_terminate = false
     @trace while !must_terminate
         must_terminate = check_pass!(state, milp, algo, prog)
@@ -290,7 +311,7 @@ ray_candidates(state::HPDLPState) = ((state.sol, state.z_anchor), (state.sol, no
 
 Apply one reflected Halpern step
 
-    z ← (k+1)/(k+2) * (γ (2T(z) - z) + (1 - γ) z) + 1/(k+2) * z⁰
+    z ← (k+1)/(k+2) * ((1 + γ) T(z) - γ z) + 1/(k+2) * z⁰
 
 where `T` is the PDHG operator, `k` the number of steps since the last restart and `z⁰` the
 anchor. `T(z)` is kept in `state.sol`. With `Val(true)`, the fixed-point residual
@@ -327,7 +348,7 @@ function halpern_combine!(
     )
     wr = transpose(w)
     masked_broadcast!(z, active, wr, z, Tz, z0) do w, z, Tz, z0
-        w * (γ * (2Tz - z) + (1 - γ) * z) + (1 - w) * z0
+        w * ((1 + γ) * Tz - γ * z) + (1 - w) * z0
     end
     return z
 end
@@ -340,10 +361,11 @@ by the step size `η`, column by column, into `dest`:
 
     ω ‖Δx‖² + ‖Δy‖² / ω + 2η ⟨Δx, Aᵀ Δy⟩ - η ⟨Δx, Q Δx⟩
 
-The last term only appears for a quadratic program, whose PDHG step is linearized in `Q` (see
-[`pdhg_update!`](@ref)) and is thus a proximal point step in the metric `[I/τ - Q  Aᵀ; A  I/σ]` (with the sign convention of
-`y` in this package; the off-diagonal sign does not change the step size condition).
-The square is clamped below so that rounding cannot make it negative.
+PDHG is a proximal point step in the metric `[I/τ - Q  Aᵀ; A  I/σ]` (with the sign convention of `y`
+in this package), where `Q` is zero for a linear program, and comes from the linearization of the
+objective otherwise (see [`pdhg_update!`](@ref)). The square is clamped at zero. Rounding can make it
+negative near a fixed point, but so can a step size above the bound of
+[`quadratic_stepsize`](@ref), for which this is no longer a norm.
 """
 function fixed_point_error!!(
         dest::BatchedNumber, scratch::Scratch,
@@ -398,19 +420,21 @@ end
     halpern_restart_check!(halpern, params, must_terminate, active)
 
 Body of [`restart_check!`](@ref) for the Halpern algorithms, on their bookkeeping alone. The
-frozen instances of a batch (see [`active_mask`](@ref)) never restart.
+frozen instances of a batch (see [`active_mask`](@ref)) never restart. The artificial decay may differ
+from one instance to the next.
 """
 function halpern_restart_check!(
         halpern::HalpernStats, params::RestartParameters, must_terminate, active,
+        artificial_decay::BatchedNumber = params.artificial_decay,
     )
-    (; sufficient_decay, necessary_decay, artificial_decay) = params
+    (; sufficient_decay, necessary_decay) = params
     (; total) = halpern
     # `must_terminate` and `total` are traced under Reactant, so they are arguments rather than
     # captured by the closure
     halpern.restart = batched_apply!!(
         halpern.restart, halpern.fpe, halpern.fpe_initial, halpern.fpe_last, halpern.inner,
-        must_terminate, total,
-    ) do fpe, fpe0, fpe_last, inner, stop, total
+        must_terminate, total, artificial_decay,
+    ) do fpe, fpe0, fpe_last, inner, stop, total, artificial_decay
         sufficient = fpe <= sufficient_decay * fpe0
         necessary = (fpe <= necessary_decay * fpe0) & (fpe > fpe_last)
         long_inner_loop = inner >= artificial_decay * total
@@ -443,6 +467,17 @@ function restart!(state::HPDLPState{T}, milp::MILP, algo::Algorithm{HPDLP}) wher
     refresh_stepsize!(step_sizes, milp.Q, algo.step_size)
     batched_select!(z_anchor, restart, sol)
     batched_select!(z, restart, sol)
+    finish_restart!(halpern)
+    return nothing
+end
+
+"""
+    finish_restart!(halpern)
+
+Reset the Halpern counters of the instances which just restarted.
+"""
+function finish_restart!(halpern::HalpernStats)
+    (; restart) = halpern
     halpern.inner = batched_apply!!(halpern.inner, restart, halpern.inner) do r, k
         ifelse(r, zero(k), k)
     end
@@ -475,38 +510,42 @@ function pid_update!(
     Δx = colnorm!!(scratch.b1, @. scratch.x = sol.x - z_anchor.x)
     Δy = colnorm!!(scratch.b2, @. scratch.y = sol.y - z_anchor.y)
 
-    function valid(Δx, Δy, p, ps, d, ds)
-        ratio = (d / ds) / (p / ps)
-        return (Δx > 1.0e-16) & (Δy > 1.0e-16) & (Δx < 1.0e12) & (Δy < 1.0e12) &
-            (ratio > 1.0e-8) & (ratio < 1.0e8)
-    end
     # the logarithms are guarded so that a degenerate instance gives a finite, unused value
     safelog(a) = log(ifelse(a > zero(a), a, one(a)))
 
+    # the guards of cuPDLPx, on the distances and on the ratio of the relative residuals
+    halpern.pid_valid = batched_apply!!(
+        halpern.pid_valid, restart, Δx, Δy, primal, primal_scale, dual, dual_scale,
+    ) do r, Δx, Δy, p, ps, d, ds
+        ratio = (d / ds) / (p / ps)
+        # converted, since comparing with a `Float64` literal promotes, which some GPUs do not support
+        small, large = oftype(ratio, 1.0e-16), oftype(ratio, 1.0e12)
+        r & (Δx > small) & (Δy > small) & (Δx < large) & (Δy < large) &
+            (ratio > oftype(ratio, 1.0e-8)) & (ratio < oftype(ratio, 1.0e8))
+    end
     halpern.pid_error = batched_apply!!(
         halpern.pid_error, Δx, Δy, step_sizes.ω,
     ) do Δx, Δy, w
         safelog(Δy) - safelog(Δx) - log(w)
     end
+    (; pid_valid) = halpern
     step_sizes.ω = batched_apply!!(
-        step_sizes.ω, restart, Δx, Δy, primal, primal_scale, dual, dual_scale,
+        step_sizes.ω, restart, pid_valid,
         step_sizes.ω, halpern.pid_error, halpern.pid_error_sum, halpern.pid_last_error, halpern.best_ω,
-    ) do r, Δx, Δy, p, ps, d, ds, w, e, s, l, best
+    ) do r, ok, w, e, s, l, best
         s_new = pid_integral_discount * s + e
         w_new = w * exp(pid_kp * e + pid_ki * s_new + pid_kd * (e - l))
-        ifelse(r, ifelse(valid(Δx, Δy, p, ps, d, ds), w_new, best), w)
+        ifelse(r, ifelse(ok, w_new, best), w)
     end
     halpern.pid_error_sum = batched_apply!!(
-        halpern.pid_error_sum, restart, Δx, Δy, primal, primal_scale, dual, dual_scale,
-        halpern.pid_error, halpern.pid_error_sum,
-    ) do r, Δx, Δy, p, ps, d, ds, e, s
-        ifelse(r, ifelse(valid(Δx, Δy, p, ps, d, ds), pid_integral_discount * s + e, zero(s)), s)
+        halpern.pid_error_sum, restart, pid_valid, halpern.pid_error, halpern.pid_error_sum,
+    ) do r, ok, e, s
+        ifelse(r, ifelse(ok, pid_integral_discount * s + e, zero(s)), s)
     end
     halpern.pid_last_error = batched_apply!!(
-        halpern.pid_last_error, restart, Δx, Δy, primal, primal_scale, dual, dual_scale,
-        halpern.pid_error, halpern.pid_last_error,
-    ) do r, Δx, Δy, p, ps, d, ds, e, l
-        ifelse(r, ifelse(valid(Δx, Δy, p, ps, d, ds), e, zero(l)), l)
+        halpern.pid_last_error, restart, pid_valid, halpern.pid_error, halpern.pid_last_error,
+    ) do r, ok, e, l
+        ifelse(r, ifelse(ok, e, zero(l)), l)
     end
 
     # remember the weight which balances the relative residuals best, for the fallback above;

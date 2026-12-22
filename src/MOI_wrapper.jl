@@ -263,7 +263,7 @@ function MOI.optimize!(dest::Optimizer{T}, fcache::MOI.Utilities.UniversalFallba
         c0 = -c0
         isnothing(Q) || (Q .*= -one(T))
     end
-    isnothing(Q) || check_convex(Q)
+    isnothing(Q) || check_convex_cholesky(Q)
 
     dest.sets = cache.constraints.sets
     lv = cache.variables.lower
@@ -288,7 +288,7 @@ function MOI.optimize!(dest::Optimizer{T}, fcache::MOI.Utilities.UniversalFallba
     algo_opts = Dict{Symbol, Any}(:show_progress => !dest.silent)
     for (k, v) in dest.options
         k in algorithm_option_keys && continue
-        algo_opts[k] = k === :termination_norm && v isa AbstractString ? termination_norm(v) : v
+        algo_opts[k] = moi_option(Val(k), v)
     end
     algo = algorithm(float_type, int_type, matrix_type; algo_opts...)
 
@@ -296,7 +296,7 @@ function MOI.optimize!(dest::Optimizer{T}, fcache::MOI.Utilities.UniversalFallba
     # compiler would still infer the only matching `solve` method on the abstract `Algorithm`,
     # which takes many minutes (the whole solver over abstract types). `invokelatest` keeps that
     # call opaque, and `solve` gets compiled at run time for the concrete algorithm instead.
-    sol, stats = Base.invokelatest(solve, milp, algo)
+    sol, z, stats = Base.invokelatest(solve_with_multipliers, milp, algo)
 
     cts = termination_status(stats)
     @assert cts != MOI.OPTIMIZE_NOT_CALLED "solve did not reach a terminal status"
@@ -307,8 +307,8 @@ function MOI.optimize!(dest::Optimizer{T}, fcache::MOI.Utilities.UniversalFallba
         # the dual ray `y` and its reduced cost `-Aᵀy` certify primal infeasibility, the ray
         # objective (without the objective constant) is positive
         dest.x = fill(T(NaN), n)
-        # no ray at all when the bounds cross (or the detection is disabled)
-        y = isnothing(stats.ray) ? zeros(T, size(A, 1)) : Array(stats.ray.y)
+        # the ray is zero when the bounds cross (or the detection is disabled)
+        y = Array(stats.ray.y)
         scale = maximum(abs, y; init = zero(eltype(y)))
         dest.y = iszero(scale) ? y : y ./ scale
         dest.z = proj_multiplier.(-(milp.At * dest.y), lv, uv)
@@ -335,11 +335,10 @@ function MOI.optimize!(dest::Optimizer{T}, fcache::MOI.Utilities.UniversalFallba
     else
         dest.x = Array(sol.x)
         dest.y = Array(sol.y)
-        Qx = isnothing(Q) ? zero(c) : Q * dest.x
-        dest.z = proj_multiplier.(c .+ Qx .- milp.At * dest.y, lv, uv)
+        dest.z = Array(z)
         raw_obj = objective_value(dest.x, milp)
         # the dual objective of a QP also loses ½xᵀQx
-        raw_dual_obj = _dual_objective(dest.y, dest.z, milp, c0) - dot(dest.x, Qx) / 2
+        raw_dual_obj = _dual_objective(dest.y, dest.z, milp, c0) - quadratic_value(dest.x, milp.Q)
         dest.obj_value = max_sense ? -raw_obj : raw_obj
         dest.dual_obj_value = max_sense ? -raw_dual_obj : raw_dual_obj
         dest.primal_status, dest.dual_status = if cts == MOI.OPTIMAL
@@ -352,7 +351,19 @@ function MOI.optimize!(dest::Optimizer{T}, fcache::MOI.Utilities.UniversalFallba
     return index_map, false
 end
 
-function termination_norm(name::AbstractString)
+"Like [`solve`](@ref), with the multipliers of the variable bounds as well (see [`get_bound_multipliers`](@ref))."
+function solve_with_multipliers(milp_init::MILP, algo::Algorithm)
+    state, milp = solve_state(milp_init, PrimalDualSolution(milp_init), algo)
+    return get_solution(state, milp), get_bound_multipliers(state, milp, algo), state.stats
+end
+
+moi_option(::Val, v) = v
+function moi_option(::Val{:bound_multiplier}, name::AbstractString)
+    name == "finite" && return FiniteBounds()
+    name == "active" && return ActiveBounds()
+    throw(ArgumentError("bound_multiplier must be \"finite\", \"active\" or a `BoundMultiplier`, got $(repr(name))"))
+end
+function moi_option(::Val{:termination_norm}, name::AbstractString)
     name == "L2" && return L2Norm()
     name == "Linf" && return LInfNorm()
     throw(ArgumentError("termination_norm must be \"L2\", \"Linf\" or a `TerminationNorm`, got $(repr(name))"))

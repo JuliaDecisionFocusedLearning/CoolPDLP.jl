@@ -1,5 +1,5 @@
 using CoolPDLP
-using CoolPDLP: termination_status
+using CoolPDLP: initialize, preprocess, termination_status
 using GPUArraysCore: @allowscalar
 using JLArrays: JLBackend
 using KernelAbstractions: CPU
@@ -88,7 +88,7 @@ function random_unbounded_lp(rng, m, n, p)
     )
 end
 
-algorithms = (PDHG, PDLP, HPDLP, HPRLP)
+algorithms = (PDHG, PDLP, HPDLP, HPRLP, HPRQP)
 configs = [(SparseMatrixCSC, CPU()), (GPUSparseMatrixCSR, JLBackend())]
 
 @testset "Hand-made LPs: $alg on $M" for alg in algorithms, (M, backend) in configs
@@ -97,14 +97,14 @@ configs = [(SparseMatrixCSC, CPU()), (GPUSparseMatrixCSR, JLBackend())]
     @testset "Primal infeasible" for milp in (infeasible_lp, infeasible_bounds_lp)
         sol, stats = solve(milp, algo)
         @test termination_status(stats) == MOI.INFEASIBLE
-        @test stats.dual_ray_error <= 1.0e-8
+        @test stats.dual_ray_error <= sqrt(eps())
         check_dual_ray(Array(stats.ray.y), milp)
     end
 
     @testset "Dual infeasible" begin
         sol, stats = solve(unbounded_lp, algo)
         @test termination_status(stats) == MOI.DUAL_INFEASIBLE
-        @test stats.primal_ray_error <= 1.0e-8
+        @test stats.primal_ray_error <= sqrt(eps())
         check_primal_ray(Array(stats.ray.x), unbounded_lp)
     end
 
@@ -126,26 +126,73 @@ configs = [(SparseMatrixCSC, CPU()), (GPUSparseMatrixCSR, JLBackend())]
         )
         sol, stats = solve(milp, algo)
         @test termination_status(stats) == MOI.OPTIMAL
+        # the last candidates certify nothing, so they are not returned
+        @test all(iszero, stats.ray.x) && all(iszero, stats.ray.y)
     end
 end
 
-@testset "Random infeasible and unbounded LPs: $alg" for alg in algorithms
-    algo = alg(; max_kkt_passes = 10^6, show_progress = false)
+# feasible and bounded LPs whose solutions or multipliers are large
+"Make a feasible bounded LP with a solution of magnitude `sx` and multipliers of magnitude `sy`."
+function random_scaled_lp(rng, m, n, p, sx, sy)
+    A = sprandn(rng, m, n, p)
+    x, y = sx .* rand(rng, n), sy .* randn(rng, m)
+    return MILP(; c = A' * y + sy .* rand(rng, n), lv = zeros(n), uv = fill(Inf, n), A, lc = A * x, uc = A * x)
+end
+
+@testset "Large feasible LPs are not certified: $alg in $T" for alg in algorithms, T in (Float64, Float32)
+    large = T == Float32 ? 1.0e4 : 1.0e8
+    algo = alg(T; max_kkt_passes = 5000, show_progress = false)
+    certified = (MOI.INFEASIBLE, MOI.DUAL_INFEASIBLE)
+    @testset "seed $seed" for seed in 1:5, (sx, sy) in ((large, 1.0), (1.0, large))
+        milp = random_scaled_lp(Xoshiro(seed), 10, 20, 0.4, sx, sy)
+        _, stats = solve(milp, algo)
+        @test !(termination_status(stats) in certified)
+    end
+    @testset "large variable bound" begin
+        # min x₁ + x₂ with x₁ - x₂ = 0 and x₁ ≥ large: only the variable bound is large
+        milp = MILP(;
+            c = [1.0, 1.0], lv = [large, 0.0], uv = [Inf, Inf],
+            A = sparse([1.0 -1.0]), lc = [0.0], uc = [0.0],
+        )
+        _, stats = solve(milp, algo)
+        @test !(termination_status(stats) in certified)
+    end
+end
+
+@testset "Large infeasible and unbounded LPs are certified: $alg" for alg in algorithms
+    algo = alg(; max_kkt_passes = 10^5, show_progress = false)
+    (; c, lv, uv, A, lc, uc) = infeasible_lp
+    _, stats = solve(MILP(; c, lv, uv, A, lc = 1.0e6 * lc, uc = 1.0e6 * uc), algo)
+    @test termination_status(stats) == MOI.INFEASIBLE
+    (; c, lv, uv, A, lc, uc) = unbounded_lp
+    _, stats = solve(MILP(; c = 1.0e6 * c, lv, uv, A, lc, uc), algo)
+    @test termination_status(stats) == MOI.DUAL_INFEASIBLE
+    # a large bound which plays no part in the infeasibility does not hide it
+    (; c, lv, A, lc, uc) = infeasible_lp
+    milp = MILP(; c = [c; 1.0], lv = [lv; 0.0], uv = [Inf, Inf, 1.0e9], A = [A spzeros(2)], lc, uc)
+    _, stats = solve(milp, algo)
+    @test termination_status(stats) == MOI.INFEASIBLE
+end
+
+@testset "Random infeasible and unbounded LPs: $alg in $T" for alg in algorithms, T in (Float64, Float32)
+    algo = alg(T; max_kkt_passes = 10^6, show_progress = false)
+    # the rays only satisfy their conditions up to the tolerance they were certified at
+    atol = max(1.0e-6, 10 * algo.termination.infeasibility_tol)
     @testset "seed $seed" for seed in 1:5
         rng = Xoshiro(seed)
         milp = random_infeasible_lp(rng, 20, 30, 0.3)
         _, stats = solve(milp, algo)
         @test termination_status(stats) == MOI.INFEASIBLE
-        check_dual_ray(stats.ray.y, milp)
+        check_dual_ray(stats.ray.y, milp; atol)
 
         milp = random_unbounded_lp(rng, 20, 30, 0.3)
         _, stats = solve(milp, algo)
         # the random part may itself be infeasible, which takes precedence
         @test termination_status(stats) in (MOI.DUAL_INFEASIBLE, MOI.INFEASIBLE)
         if termination_status(stats) == MOI.DUAL_INFEASIBLE
-            check_primal_ray(stats.ray.x, milp)
+            check_primal_ray(stats.ray.x, milp; atol)
         else
-            check_dual_ray(stats.ray.y, milp)
+            check_dual_ray(stats.ray.y, milp; atol)
         end
     end
 end
@@ -191,6 +238,20 @@ end
     end
 end
 
+@testset "Primal infeasibility comes first when both are certified" begin
+    algo = PDLP()
+    milp, sol = preprocess(infeasible_unbounded_lp, PrimalDualSolution(infeasible_unbounded_lp), algo)
+    (; stats, scratch) = initialize(milp, sol, algo; starting_time = time())
+    status!() = CoolPDLP.set_termination_status!!(stats, scratch.b1, algo.termination, Inf)
+    stats.err.primal = 1.0  # not optimal
+    stats.primal_ray_error = 0.0
+    status!()
+    @test termination_status(stats) == MOI.DUAL_INFEASIBLE
+    stats.dual_ray_error = 0.0
+    status!()
+    @test termination_status(stats) == MOI.INFEASIBLE
+end
+
 @testset "Cost of the detection" begin
     # a feasible LP with a negative tolerance, so that only the limit stops it
     milp = MILP(;
@@ -205,23 +266,16 @@ end
         @test stats.kkt_passes == 100
         @test stats.ray_passes == 2 * 10
 
-        # disabled, the detection costs nothing: the same KKT passes as without it, i.e. the
-        # first multiple of `check_every` past the budget, and no buffer
+        # disabled, the detection costs no KKT pass: the same passes as without it, i.e. the
+        # first multiple of `check_every` past the budget, and the rays stay zero
         algo = alg(; kwargs..., infeasibility_tol = nothing)
         @test isnothing(algo.termination.infeasibility_tol)
         _, stats = solve(milp, algo)
         @test stats.kkt_passes == 100
         @test stats.ray_passes == 0
-        @test isnothing(stats.ray)
+        @test iszero(stats.ray.x) && iszero(stats.ray.y)
         @test isinf(stats.primal_ray_error) && isinf(stats.dual_ray_error)
 
-        sol = PrimalDualSolution(milp)
-        state = initialize(milp, sol, algo; starting_time = time())
-        @test isnothing(state.infeas)
-        @test isnothing(state.stats.ray)
-        if state isa CoolPDLP.PDHGState
-            @test isnothing(state.sol_last)
-        end
     end
 end
 

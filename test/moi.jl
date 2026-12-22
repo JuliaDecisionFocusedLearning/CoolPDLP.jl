@@ -3,10 +3,13 @@ import MathOptInterface as MOI
 import CoolPDLP
 import JuMP
 using JLArrays: JLBackend
+using Random: Xoshiro
 
 # PkgEval kills runs that exceed its time limit, and compiling the full MOI test suite
 # takes most of that budget (see issue #176): only run the linear tests there
 PKGEVAL = get(ENV, "PKGEVAL", "false") == "true"
+
+MULTIPLIER_ALGORITHMS = (CoolPDLP.PDHG, CoolPDLP.PDLP, CoolPDLP.HPDLP, CoolPDLP.HPRLP, CoolPDLP.HPRQP)
 
 @testset "MOI Test Suite" begin
     model = MOI.Bridges.full_bridge_optimizer(
@@ -51,7 +54,7 @@ end
     JuMP.optimize!(model)
     @test JuMP.termination_status(model) == MOI.OPTIMAL
     @test JuMP.primal_status(model) == MOI.FEASIBLE_POINT
-    @test JuMP.objective_value(model) ≈ 205.0 rtol = 1.0e-4
+    @test JuMP.objective_value(model) ≈ 205.0 atol = 1.0e-2
 end
 
 @testset "Options survive repeated optimize!" begin
@@ -192,7 +195,7 @@ end
     @test_warn "Got mismatched float type" JuMP.optimize!(model)
     @test JuMP.termination_status(model) == MOI.OPTIMAL
     @test JuMP.primal_status(model) == MOI.FEASIBLE_POINT
-    @test JuMP.objective_value(model) ≈ 205.0 rtol = 1.0e-4
+    @test JuMP.objective_value(model) ≈ 205.0 atol = 1.0e-2
     @test JuMP.value(x) isa Float64
 
     # model/return in Float32, solve in Float32
@@ -206,7 +209,7 @@ end
     JuMP.optimize!(model)
     @test JuMP.termination_status(model) == MOI.OPTIMAL
     @test JuMP.primal_status(model) == MOI.FEASIBLE_POINT
-    @test JuMP.objective_value(model) ≈ 205.0f0 rtol = 1.0e-4
+    @test JuMP.objective_value(model) ≈ 205.0f0 atol = 1.0e-2
     @test JuMP.value(x) isa Float32
 end
 
@@ -239,4 +242,36 @@ end
         JuMP.@objective(model, Max, x[1]^2)
         @test_throws ArgumentError JuMP.optimize!(model)
     end
+end
+
+@testset "Dual objective with large variable bounds: $algorithm" for algorithm in MULTIPLIER_ALGORITHMS
+    # the reduced cost of a variable away from its bound of 1e6 is only zero up to the tolerance,
+    # so it must not enter the dual objective of an algorithm that counts it as dual residual
+    rng = Xoshiro(1)
+    m, n = 10, 20
+    A, x0, c = randn(rng, m, n), rand(rng, n), rand(rng, n)
+    model = JuMP.Model(CoolPDLP.Optimizer)
+    JuMP.set_silent(model)
+    JuMP.set_attribute(model, "algorithm", algorithm)
+    JuMP.@variable(model, 0 <= x[1:n] <= 1.0e6)
+    JuMP.@constraint(model, A * x .== A * x0)
+    JuMP.@objective(model, Min, c' * x)
+    JuMP.optimize!(model)
+    @test JuMP.termination_status(model) == MOI.OPTIMAL
+    @test JuMP.dual_objective_value(model) ≈ JuMP.objective_value(model) rtol = 1.0e-3
+end
+
+@testset "Bound multiplier option" begin
+    model = JuMP.Model(CoolPDLP.Optimizer)
+    JuMP.set_silent(model)
+    JuMP.@variable(model, 0 <= x <= 1)
+    JuMP.@constraint(model, x >= 0.5)
+    JuMP.@objective(model, Min, x)
+    for option in ("finite", "active", CoolPDLP.ActiveBounds())
+        JuMP.set_attribute(model, "bound_multiplier", option)
+        JuMP.optimize!(model)
+        @test JuMP.termination_status(model) == MOI.OPTIMAL
+    end
+    JuMP.set_attribute(model, "bound_multiplier", "none")
+    @test_throws ArgumentError JuMP.optimize!(model)
 end

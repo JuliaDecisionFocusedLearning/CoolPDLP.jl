@@ -181,9 +181,9 @@ end
         primal = 0.5, primal_scale = 100.0, dual = 0.04, dual_scale = 10.0,
         gap = 1.0e-3, gap_scale = 1.0,
     )
-    function converged(; kwargs...)
-        params = TerminationParameters(; max_kkt_passes = 10^9, kwargs...)
-        stats = ConvergenceStats(copy(err))
+    function converged(; termination_reltol, termination_abstol = termination_reltol)
+        params = TerminationParameters(; termination_reltol, termination_abstol, max_kkt_passes = 10^9, infeasibility_tol = nothing)
+        stats = ConvergenceStats(copy(err); ray = PrimalDualSolution([0.0], [0.0]))
         stop = set_termination_status!!(stats, 0.0, params, Inf)
         @test stop == (termination_status(stats) == MOI.OPTIMAL)
         return stop
@@ -194,15 +194,13 @@ end
     # absolute only: the largest raw error is 0.5
     @test converged(; termination_reltol = 0.0, termination_abstol = 0.5)
     @test !converged(; termination_reltol = 0.0, termination_abstol = 0.49)
-    # mixed, as in cuPDLP.jl/cuOpt, with ϵₐ = 1e-3: 0.5 ≤ ϵₐ + ϵᵣ * 99 needs ϵᵣ ≥ 5.04e-3,
+    # mixed, with ϵₐ = 1e-3: 0.5 ≤ ϵₐ + ϵᵣ * 99 needs ϵᵣ ≥ 5.04e-3,
     # 0.04 ≤ ϵₐ + ϵᵣ * 9 needs ϵᵣ ≥ 4.33e-3, and the gap (zero objective scale) needs ϵₐ ≥ 1e-3
     @test converged(; termination_reltol = 0.0051, termination_abstol = 1.0e-3)
     @test !converged(; termination_reltol = 0.0051, termination_abstol = 0.9e-3)
     @test !converged(; termination_reltol = 0.005, termination_abstol = 1.0e-3)
     # the default absolute tolerance is the relative one
-    @test TerminationParameters(;
-        termination_reltol = 1.0e-3, max_kkt_passes = 1
-    ).termination_abstol == 1.0e-3
+    @test PDLP(; termination_reltol = 1.0e-3).termination.termination_abstol == 1.0e-3
     # NaN errors never count as converged
     err.primal = NaN
     @test !converged(; termination_reltol = 1.0)
@@ -216,15 +214,15 @@ end
             dest, errb,
             TerminationParameters(;
                 termination_reltol = 0.0, termination_abstol = 0.1,
-                max_kkt_passes = 1,
+                max_kkt_passes = 1, infeasibility_tol = nothing,
             ),
         )
         @test margin === dest
         @test margin ≈ [0.4, -0.05]
-        stats = ConvergenceStats(errb)
+        stats = ConvergenceStats(errb; ray = PrimalDualSolution(zeros(1, 2), zeros(1, 2)))
         params = TerminationParameters(;
             termination_reltol = 0.0, termination_abstol = 0.1,
-            max_kkt_passes = 10^9,
+            max_kkt_passes = 10^9, infeasibility_tol = nothing,
         )
         # one instance is not converged yet, so the batch goes on
         @test !set_termination_status!!(stats, dest, params, Inf)
@@ -278,7 +276,7 @@ end
     # min x  s.t.  x = 1, w = 1e4, 0 ≤ x ≤ 2, 0 ≤ w ≤ 2e4: optimum 1 at x = 1, y = (1, 0)
     I2 = sparse([1.0 0.0; 0.0 1.0])
     milp = MILP(; c = [1.0, 0.0], lv = [0.0, 0.0], uv = [2.0, 2.0e4], A = I2, lc = [1.0, 1.0e4], uc = [1.0, 1.0e4])
-    params = CoolPDLP.TerminationParameters(; termination_reltol = 1.0e-4, max_kkt_passes = 10)
+    params = CoolPDLP.TerminationParameters(; termination_reltol = 1.0e-4, termination_abstol = 1.0e-4, max_kkt_passes = 10, infeasibility_tol = nothing)
     kkt(sol, rule...) = CoolPDLP.kkt_errors!(CoolPDLP.KKTErrors(sol), CoolPDLP.Scratch(sol), sol, milp, rule...)
     margin(err) = CoolPDLP.termination_margin!!(0.0, err, params)
 
