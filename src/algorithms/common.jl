@@ -303,6 +303,20 @@ function solve(
         sol_init_cpu::PrimalDualSolution,
         algo::Algorithm
     )
+    state, milp = solve_state(milp_init_cpu, sol_init_cpu, algo)
+    return get_solution(state, milp), state.stats
+end
+
+"""
+    solve_state(milp, sol, algo)
+
+Body of [`solve`](@ref), which returns the final state and the preprocessed problem instead.
+"""
+function solve_state(
+        milp_init_cpu::MILP,
+        sol_init_cpu::PrimalDualSolution,
+        algo::Algorithm
+    )
     starting_time = current_time()
     milp, sol = preprocess(milp_init_cpu, sol_init_cpu, algo)
     state = initialize(milp, sol, algo; starting_time)
@@ -313,7 +327,7 @@ function solve(
     if !trivial_solve
         solve!(state, milp, algo)
     end
-    return get_solution(state, milp), state.stats
+    return state, milp
 end
 
 """
@@ -399,6 +413,13 @@ errors of its termination check, as a tuple to splat into [`kkt_errors!`](@ref).
 """
 termination_rule(algo::Algorithm) = (algo.generic.termination_norm, algo.generic.bound_multiplier)
 
+"""
+    termination_rule(state, algo)
+
+The rule of [`termination_rule(algo)`](@ref), for an algorithm whose multipliers are part of its `state`.
+"""
+termination_rule(::AbstractState, algo::Algorithm) = termination_rule(algo)
+
 function termination_check!(
         state::AbstractState,
         milp::MILP,
@@ -406,7 +427,7 @@ function termination_check!(
     )
     (; sol, scratch, stats) = state
     update_time_elapsed!(stats, algo.generic.time_limit)
-    kkt_errors!(stats.err, scratch, sol, milp, termination_rule(algo)...)
+    kkt_errors!(stats.err, scratch, sol, milp, termination_rule(state, algo)...)
     stats.extra_products += 2
     # dispatches to a no-op when the detection is disabled (`infeasibility_tol === nothing`): that
     # is a type-level choice, so it costs nothing and is resolved at trace time under Reactant
@@ -472,4 +493,30 @@ finish_progress!(::NoProgress) = nothing
 
 function get_solution(state::AbstractState, milp::MILP)
     return unprecondition(state.sol, Preconditioner(milp))
+end
+
+"""
+    get_bound_multipliers(state, milp, algo)
+
+Return the multipliers of the variable bounds with which the termination check of `algo` judged
+the solution of `state` (see [`BoundMultiplier`](@ref)), back in the original space.
+
+Another split of the reduced cost can make the dual objective of an optimal solution arbitrarily
+wrong, since the small multiplier it gives to a large bound counts in full.
+"""
+function get_bound_multipliers(state::AbstractState, milp::MILP, algo::Algorithm)
+    if nbcons(milp) == 0
+        # the solution is read off the bounds, without running the algorithm
+        return unscaled_bound_multipliers(state.sol, milp, FiniteBounds())
+    else
+        return unscaled_bound_multipliers(state.sol, milp, last(termination_rule(state, algo)))
+    end
+end
+
+function unscaled_bound_multipliers(sol::PrimalDualSolution, milp::MILP, rule::BoundMultiplier)
+    (; c, At, lv, uv, D2, obj_scale) = milp
+    (; x, y) = sol
+    reduced_cost = c .- At * y
+    z = bound_multipliers!(similar(reduced_cost), reduced_cost, x, lv, uv, rule)
+    return (D2 \ z) ./ transpose(obj_scale)
 end

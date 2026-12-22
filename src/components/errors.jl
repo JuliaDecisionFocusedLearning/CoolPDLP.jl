@@ -158,8 +158,7 @@ function kkt_errors!(
     # literals rather than `-one(T)` and `zero(T)`, which are traced under Reactant
     c_At_y = mul!(scratch.x, At, y, -1, false)
     c_At_y .+= c
-    multiplier = reduced_cost_rule(rule)
-    z = @. scratch.z = multiplier(c_At_y, x, lv, uv)
+    z = bound_multipliers!(scratch.z, c_At_y, x, lv, uv, rule)
 
     primal_diff = @. scratch.y = inv(D1.diag) * (A_x - clamp(A_x, lc, uc)) / βr
     err.primal = colnorm!!(err.primal, primal_diff, norm)
@@ -197,4 +196,15 @@ function kkt_errors!(
     err.gap = broadcast!!((a, b) -> abs(a - b), err.gap, pobj, dobj)
     err.gap_scale = broadcast!!((a, b) -> one(T) + abs(a) + abs(b), err.gap_scale, dobj, pobj)
     return err
+end
+
+"""
+    bound_multipliers!(dest, c_At_y, x, lv, uv, rule)
+
+Multipliers of the variable bounds that `rule` (see [`BoundMultiplier`](@ref)) picks for the
+reduced costs `c_At_y`, written into `dest`.
+"""
+function bound_multipliers!(dest, c_At_y, x, lv, uv, rule::BoundMultiplier)
+    multiplier = reduced_cost_rule(rule)
+    return @. dest = multiplier(c_At_y, x, lv, uv)
 end

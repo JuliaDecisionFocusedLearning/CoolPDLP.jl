@@ -87,7 +87,7 @@ function test_batching(
         milps[1].int_var,
     )
     @testset "Identical batch matches single solve" begin
-        @testset "$alg" for alg in (PDHG, PDLP)
+        @testset "$alg" for alg in (PDHG, PDLP, HPDLP)
             algo_solve = alg(T, Int, matrix_type; backend, max_kkt_passes = 200)
             sol, stats = solve(milp_id, algo_solve)
             sol_single, stats_single = solve(milps[1], algo_solve)
