@@ -11,8 +11,11 @@ restarts on the fixed-point residual with decays `0.2` (sufficient), `0.5` (nece
 preconditioning is that of the paper: `10` Ruiz passes, Pock-Chambolle with `α = 1`, then bound
 and objective rescaling, without the `12` geometric-mean passes that the paper runs first.
 
-The reflected step is `γ (2T(z) - z) + (1 - γ) z`, so `reflection_coefficient = 1` is the fully
-reflected step and `1/2` is plain Halpern on `T`.
+As in the paper, the reflected step is `(1 + γ) T(z) - γ z` with `γ ∈ [0, 1]`, so
+`reflection_coefficient = 1` is the fully reflected step and `0` is plain Halpern on `T`. (The
+cuPDLPx code parametrizes it as `γ (2T(z) - z) + (1 - γ) z` instead, where `1/2` is plain Halpern.)
+
+The active-set step size boost of the paper (Section 3.4) is not implemented.
 
 Unlike [`PDLP`](@ref), every instance of a batch restarts on its own, so
 `restart_batch_aggregation` is ignored.
@@ -47,7 +50,7 @@ Parameters of [`HPDLP`](@ref) that the other algorithms do not read.
 $(TYPEDFIELDS)
 """
 struct HalpernParameters{T <: Number}
-    "reflection coefficient `γ` of the Halpern iteration (`1` is fully reflected, `1/2` is plain Halpern on the PDHG operator)"
+    "reflection coefficient `γ` of the Halpern iteration (`1` is fully reflected, `0` is plain Halpern on the PDHG operator)"
     reflection_coefficient::T
     "proportional gain of the PID primal weight controller"
     pid_kp::T
@@ -299,7 +302,7 @@ ray_candidates(state::HPDLPState) = ((state.sol, state.z_anchor), (state.sol, no
 
 Apply one reflected Halpern step
 
-    z ← (k+1)/(k+2) * (γ (2T(z) - z) + (1 - γ) z) + 1/(k+2) * z⁰
+    z ← (k+1)/(k+2) * ((1 + γ) T(z) - γ z) + 1/(k+2) * z⁰
 
 where `T` is the PDHG operator, `k` the number of steps since the last restart and `z⁰` the
 anchor. `T(z)` is kept in `state.sol`. With `Val(true)`, the fixed-point residual
@@ -336,7 +339,7 @@ function halpern_combine!(
     )
     wr = transpose(w)
     masked_broadcast!(z, active, wr, z, Tz, z0) do w, z, Tz, z0
-        w * (γ * (2Tz - z) + (1 - γ) * z) + (1 - w) * z0
+        w * ((1 + γ) * Tz - γ * z) + (1 - w) * z0
     end
     return z
 end
