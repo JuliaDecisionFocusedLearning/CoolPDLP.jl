@@ -93,6 +93,12 @@ kkt(sol, milp) = CoolPDLP.kkt_errors!(CoolPDLP.KKTErrors(sol), CoolPDLP.Scratch(
     @test norm(milp_s.c) < 1
     # errors, relative scales included, are those of the original problem
     @test kkt(sol_s, milp_s) ≈ kkt(sol, milp)
+    @test objective_value(sol_s.x, milp_s) ≈ objective_value(sol.x, milp)
+end
+
+@testset "Options of any integer type" begin
+    @test PDLP(; ruiz_iter = Int32(5)).preconditioning.ruiz_iter == 5
+    @test PDLP(; curtis_reid_iter = Int32(5)).preconditioning.curtis_reid_iter == 5
 end
 
 @testset "Batched rescaling is per instance" begin
@@ -109,6 +115,8 @@ end
     @test γ isa Vector && length(γ) == 3 && allunique(γ)
     @test unscale(sol_s, milp_s).x ≈ sol_batch.x
     @test unscale(sol_s, milp_s).y ≈ sol_batch.y
+    @test objective_value(sol_s.x, milp_s) ≈ objective_value(sol_batch.x, milp_batch)
+    @test_throws DimensionMismatch MILP(; c = milp_batch.c, lv, uv, A, lc, uc, obj_scale = [1.0, 2.0])
     err_batch = kkt(sol_s, milp_s)
     for i in 1:3
         milp_i = instance(milp_batch, i)

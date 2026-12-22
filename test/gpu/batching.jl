@@ -2,6 +2,7 @@ using CoolPDLP
 using CoolPDLP: KKTErrors, Scratch, initialize, instance, kkt_errors!,
     nbinstances, preprocess, relative, step!, termination_status
 using GPUArraysCore: @allowscalar
+import MathOptInterface as MOI
 using Random
 using Test
 
@@ -98,6 +99,25 @@ function test_batching(
                 @test objective_value(x[:, i], milps[1]) ≈ obj_single rtol = 1.0e-3
                 @test Array(stats.err.primal)[i] ≈ stats_single.err.primal rtol = 1.0e-3
             end
+        end
+    end
+
+    @testset "Bound and objective rescaling" begin
+        # the bounds and the objective have a different norm in each instance
+        s = T[1, 10, 100][mod1.(1:nbatch, 3)]'
+        (; c, lv, uv, A, lc, uc) = milps[1]
+        milp_scaled = MILP(; c = c .* s, lv = lv .* s, uv = uv .* s, A, lc = lc .* s, uc = uc .* s)
+        algo_solve = PDLP(
+            T, Int, matrix_type; backend, max_kkt_passes = 10^5,
+            bound_objective_rescaling = CoolPDLP.BoundObjectiveRescaling(),
+        )
+        sol, stats = solve(milp_scaled, algo_solve)
+        @test termination_status(stats) == MOI.OPTIMAL
+        sol_single, _ = solve(milps[1], algo_solve)
+        obj = objective_value(Array(sol_single.x), milps[1])
+        x = Array(sol.x)
+        for i in 1:nbatch
+            @test objective_value(x[:, i], instance(milp_scaled, i)) ≈ s[i]^2 * obj rtol = 1.0e-2
         end
     end
 
