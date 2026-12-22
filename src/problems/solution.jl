@@ -44,8 +44,15 @@ end
     objective_value(x, milp)
 
 Compute the value of the objective `½xᵀQx + cᵀx + c0` of `milp` at solution vector `x`.
+
+If `milp` was preconditioned, `x` must be in its scaled space, and the value is that of the original
+problem.
 """
-objective_value(x, milp::MILP) = coldot(x, milp.c) .+ quadratic_value(x, milp.Q) .+ milp.c0
+function objective_value(x, milp::MILP)
+    # the diagonal scalings cancel out in `cᵀx` and `xᵀQx`, the bound and objective rescaling does not
+    scaled = coldot(x, milp.c) .+ quadratic_value(x, milp.Q)
+    return scaled ./ (milp.bound_scale .* milp.obj_scale) .+ milp.c0
+end
 
 """
     PrimalDualSolution
@@ -169,7 +176,7 @@ function PrimalDualSolution(milp::MILP)
 end
 
 nbinstances((; x)::PrimalDualSolution) = size(x, 2)
-function instance(sol::PrimalDualSolution, i::Int)
+function instance(sol::PrimalDualSolution, i::InstanceIndex)
     return PrimalDualSolution(
         instance_vec(sol.x, i),
         instance_vec(sol.y, i),

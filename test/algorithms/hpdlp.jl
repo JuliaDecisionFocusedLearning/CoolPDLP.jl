@@ -45,16 +45,24 @@ end
 end
 
 @testset "Halpern step" begin
-    # a single step from the anchor, with γ = 1/2, is the averaged PDHG step
+    # a single step from the anchor, without reflection, is the averaged PDHG step
     milp, sol = CoolPDLP.random_milp_and_sol(Xoshiro(1), 10, 20, 0.4)
-    algo = HPDLP(; reflection_coefficient = 0.5)
+    algo = HPDLP(; reflection_coefficient = 0)
     state = initialize(milp, copy(sol), algo; starting_time = time())
     z0 = copy(state.z)
     step!(state, milp, algo, Val(false))
-    # k = 0: z₁ = 1/2 (1/2 (2T(z₀) - z₀) + 1/2 z₀) + 1/2 z₀ = 1/2 T(z₀) + 1/2 z₀
+    # k = 0: z₁ = 1/2 T(z₀) + 1/2 z₀
     @test state.z.x ≈ (state.sol.x + z0.x) / 2
     @test state.z.y ≈ (state.sol.y + z0.y) / 2
     @test state.halpern.inner == 1
+    # and with γ, z₁ = 1/2 ((1 + γ) T(z₀) - γ z₀) + 1/2 z₀, which is T(z₀) when fully reflected
+    for γ in (0.3, 1.0)
+        algo_γ = HPDLP(; reflection_coefficient = γ)
+        state_γ = initialize(milp, copy(sol), algo_γ; starting_time = time())
+        step!(state_γ, milp, algo_γ, Val(false))
+        @test state_γ.z.x ≈ ((1 + γ) * state_γ.sol.x + (1 - γ) * z0.x) / 2
+        @test state_γ.z.y ≈ ((1 + γ) * state_γ.sol.y + (1 - γ) * z0.y) / 2
+    end
 end
 
 @testset "Fixed-point residual is the norm of PDHG's metric" begin
@@ -116,6 +124,30 @@ end
     @test 1 < state.halpern.restarts < state.stats.kkt_passes / algo.generic.check_every
     @test isfinite(state.halpern.fpe_initial)
     @test all(isfinite, state.sol.x)
+end
+
+@testset "Each restart criterion on its own" begin
+    # one instance per criterion, with the default decays 0.2 (sufficient), 0.5 (necessary) and
+    # 0.36 (artificial), after 100 iterations in all
+    algo = HPDLP()
+    sol = PrimalDualSolution(zeros(2, 4), zeros(1, 4))
+    halpern = CoolPDLP.HalpernStats(sol, ones(4))
+    halpern.total = 100
+    halpern.fpe_initial = fill(1.0, 4)
+    # sufficient decay; necessary decay with a residual that grew since the last check; the
+    # same decay while the residual still shrinks; no decay, but a long inner loop
+    halpern.fpe = [0.1, 0.4, 0.4, 0.9]
+    halpern.fpe_last = [Inf, 0.3, 0.5, 0.8]
+    halpern.inner = [10.0, 10.0, 10.0, 50.0]
+    restart = CoolPDLP.halpern_restart_check!(halpern, algo.restart, false, trues(4))
+    @test restart == [true, true, false, true]
+    # the residual history starts over at a restart, and moves on otherwise
+    @test halpern.fpe_last == [Inf, Inf, 0.4, Inf]
+    # a terminated instance and the end of the solve both block every restart
+    halpern.fpe_last = [Inf, 0.3, 0.5, 0.8]
+    @test CoolPDLP.halpern_restart_check!(halpern, algo.restart, false, [false, true, true, true]) ==
+        [false, true, false, true]
+    @test !any(CoolPDLP.halpern_restart_check!(halpern, algo.restart, true, trues(4)))
 end
 
 @testset "Primal weight control with boxed variables" begin
@@ -200,11 +232,18 @@ end
 
 @testset "Bound and objective rescaling" begin
     milp = MILP(read_instance(Netlib, "afiro")[1]; dataset = Netlib, name = "afiro")
-    algo = HPDLP(; termination_reltol = 1.0e-6, bound_objective_rescaling = true)
+    algo = HPDLP(; termination_reltol = 1.0e-6)
+    # the preconditioning of cuPDLPx: no Curtis–Reid, and bound and objective rescaling
+    @test algo.preconditioning.curtis_reid_iter == 0
+    @test algo.preconditioning.bound_objective_rescaling isa CoolPDLP.BoundObjectiveRescaling
     milp_p, sol_p = preprocess(milp, PrimalDualSolution(milp), algo)
     state = initialize(milp_p, sol_p, algo; starting_time = time())
     # the rescaled problem starts from a unit primal weight
     @test state.step_sizes.ω == 1
+    # the primal weight follows the problem: one that was not rescaled starts from ‖c‖ / ‖b‖
+    @test !CoolPDLP.is_rescaled(milp) && CoolPDLP.is_rescaled(milp_p)
+    state_raw = initialize(milp, PrimalDualSolution(milp), algo; starting_time = time())
+    @test state_raw.step_sizes.ω == CoolPDLP.primal_weight_init(milp, algo.step_size) != 1
     sol, stats = solve(milp, algo)
     @test termination_status(stats) == MOI.OPTIMAL
     sol_ref, _ = solve(milp, PDLP(; termination_reltol = 1.0e-6))

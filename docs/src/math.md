@@ -163,24 +163,87 @@ convention used in the original Pock-Chambolle paper referenced above.
 
 The Ruiz iteration alternately rescales each row and each column of $A$ by the square root of its $\ell_\infty$ norm. After enough iterations the rescaled matrix has all row and column $\infty$-norms close to 1. See also [`CoolPDLP.ruiz_preconditioner`](@ref).
 
+### Curtis–Reid scaling
+
+Curtis–Reid scaling looks for row factors $e^{r_i}$ and column factors $e^{s_j}$ that bring every nonzero of the scaled matrix $e^{r_i} a_{ij} e^{s_j}$ as close to $1$ as possible in the least-squares sense on logarithms:
+
+```math
+\min_{r \in \mathbb{R}^m, s \in \mathbb{R}^n} \sum_{(i, j) : a_{ij} \neq 0} \left(\log|a_{ij}| + r_i + s_j\right)^2 .
+```
+
+Here $r$ and $s$ are the logarithms of the row and column factors, so the preconditioner is $D_1 = \mathrm{diag}(e^{r})$ and $D_2 = \mathrm{diag}(e^{s})$.
+This is a linear least-squares problem.
+Its minimizer is only defined up to adding a constant to $r$ and subtracting it from $s$ on each connected block of $A$.
+
+For fixed $s$, the objective separates over rows and is minimized by the mean
+
+```math
+r_i = -\frac{1}{|J_i|} \sum_{j \in J_i} \left(\log|a_{ij}| + s_j\right), \qquad J_i = \{j : a_{ij} \neq 0\},
+```
+
+and symmetrically for $s_j$ given $r$ over the nonzeros of column $j$.
+CoolPDLP alternates these two exact updates (block coordinate descent) for `curtis_reid_iter` rounds, starting from $r = s = 0$. It is off by default (`curtis_reid_iter = 0`).
+Only nonzero finite entries count: a row or column without any keeps the factor $1$, and the factors are clamped to $[10^{-20}, 10^{20}]$.
+Each update never increases the objective, and each needs one pass over the nonzeros.
+Curtis and Reid instead solve the normal equations of the problem by conjugate gradients, which converges faster but needs more code for the same minimizer.
+On badly scaled matrices, a few rounds of the alternating method may stop short of the minimum, which only makes the scaling less thorough: Ruiz and Pock–Chambolle still follow it.
+See also [`CoolPDLP.curtis_reid_preconditioner`](@ref) and
+
+> Curtis, A. R., and J. K. Reid. "On the automatic scaling of matrices for Gaussian elimination." *IMA Journal of Applied Mathematics* 10.1 (1972): 118–124. [doi:10.1093/imamat/10.1.118](https://doi.org/10.1093/imamat/10.1.118)
+
 ### Composition
 
 The diagonal preconditioner chains the following stages in this order, each acting on the matrix scaled by the previous ones:
 
-- `curtis_reid_iter` rounds of Curtis–Reid least-squares scaling, which minimizes $\sum_{ij} (\log|a_{ij}| + r_i + s_j)^2$ over the nonzeros by block coordinate descent (not the faster conjugate-gradient method of Curtis and Reid, so it may stop short of the minimum on badly scaled matrices);
-- `geometric_mean_iter` passes of geometric-mean scaling, dividing each row, then each column, by $\sqrt{\min |a| \cdot \max |a|}$;
-- `ruiz_iter` Ruiz passes and the Pock–Chambolle step above.
-
-`Algorithm` turns the first two off by default, while `PDLP()`, `HPDLP()` and `HPRLP()` run 20 Curtis–Reid rounds. Their factors are clamped to $[10^{-20}, 10^{20}]$.
-
-With `bound_objective_rescaling = true`, the preconditioned bounds are then multiplied by $\beta = 1 / (1 + \|b\|_2)$ and the objective by $\gamma = 1 / (1 + \|c\|_2)$, per instance, as in cuPDLPx and HPR-LP.
-A solution $(x, y)$ of the original problem becomes $(\beta x, \gamma y)$, PDLP and HPDLP start from a primal weight of one, and errors and solutions are still reported for the original problem.
+- `curtis_reid_iter` rounds of Curtis–Reid scaling;
+- `ruiz_iter` Ruiz passes;
+- the Pock–Chambolle step.
 
 The factors of the stages multiply: if stage $k$ produces $D_1^{(k)}, D_2^{(k)}$, the final scaling is
 
 ```math
 D_1 = \cdots D_1^{(2)} D_1^{(1)} \qquad D_2 = D_2^{(1)} D_2^{(2)} \cdots
 ```
+
+### Bound and objective rescaling
+
+With `bound_objective_rescaling = BoundObjectiveRescaling()` (the default is `NoRescaling()`, which turns it off), the preconditioned problem is then rescaled by two numbers per instance, as in the experimental setup (Section 4.1) of
+
+> Chen, Kaihuang, Defeng Sun, Yancheng Yuan, Guojun Zhang, and Xinyuan Zhao. "HPR-LP: An implementation of an HPR method for solving linear programming." [arXiv:2408.12179](https://arxiv.org/abs/2408.12179)
+
+Write the preconditioned problem as
+
+```math
+\min_x \; c^\top x \quad \text{s.t.} \quad \ell_c \leq A x \leq u_c, \quad \ell_v \leq x \leq u_v,
+```
+
+and let $b$ combine the constraint bounds $\ell_c, u_c$ as in the relative primal error.
+With
+
+```math
+\beta = \frac{1}{1 + \|b\|_2}, \qquad \gamma = \frac{1}{1 + \|c\|_2},
+```
+
+the rescaled problem is
+
+```math
+\min_{x'} \; (\gamma c)^\top x' \quad \text{s.t.} \quad \beta \ell_c \leq A x' \leq \beta u_c, \quad \beta \ell_v \leq x' \leq \beta u_v .
+```
+
+The constraint matrix $A$ is unchanged.
+The substitution $x' = \beta x$ multiplies every constraint by $\beta > 0$, which maps the feasible set onto that of the rescaled problem.
+Multiplying the objective by $\gamma > 0$ does not change the minimizers.
+The dual multipliers $y$ of $\ell_c \leq Ax \leq u_c$ scale with the objective and do not depend on $\beta$, so they become $y' = \gamma y$, and the reduced costs $c - A^\top y$ become $\gamma (c - A^\top y)$.
+A primal-dual solution $(x, y)$ of the preconditioned problem is thus $(x', y') = (\beta x, \gamma y)$ of the rescaled one, and the solver returns $(x' / \beta, y' / \gamma)$.
+The primal and dual objective values are multiplied by $\beta \gamma$, which the KKT errors divide back out.
+
+The constraint bounds and the objective end up with norms below $1$ (the variable bounds, which are not part of $b$, are scaled by $\beta$ too but may stay large), which puts the bounds and the objective on a scale of order one whatever their size, without touching $A$.
+The rescaling is the last stage of the [`CoolPDLP.Preconditioner`](@ref), which stores $\beta$ and $\gamma$ in `bound_scale` and `obj_scale` next to $D_1$ and $D_2$, so that one `precondition` and one `unprecondition` cover the whole change. They are stored apart from $D_1$ and $D_2$ rather than folded into them, for two reasons:
+
+- They are not a diagonal scaling. The diagonal preconditioner $D_1 = \beta I$, $D_2 = \beta^{-1} I$ leaves $A$ unchanged and scales the bounds and $x$ by $\beta$ as above, but it also divides $c$ and $y$ by $\beta$. The rescaling is that preconditioner followed by multiplying the whole objective, and therefore the duals, by $\beta \gamma$, which no change of variables does.
+- $D_1$ and $D_2$ act on the constraint matrix, which all instances of a batch share, whereas $\beta$ and $\gamma$ differ per instance: they hold one entry per instance.
+
+Errors, objectives and solutions are always reported for the original problem.
 
 ## Termination
 
@@ -193,30 +256,65 @@ With $\epsilon_a$ = `termination_abstol` and $\epsilon_r$ = `termination_reltol`
 ```
 
 where $b$ keeps the largest finite absolute bound of each constraint, $p$ and $d$ are the primal and dual objectives, and the norm is `termination_norm` (`L2Norm()` or `LInfNorm()`, `"L2"` or `"Linf"` through MOI).
-This is the criterion of cuPDLP.jl and cuOpt.
-The default $\epsilon_a = \epsilon_r$ gives back the purely relative criterion $\text{error} / (1 + \text{norm}) \leq \epsilon_r$ of PDLP.
+The default $\epsilon_a = \epsilon_r$ gives back the purely relative criterion $\text{error} / (1 + \text{norm}) \leq \epsilon_r$.
 Every quantity is that of the original problem, whatever the preconditioning.
 Restarts always compare errors in the $\ell_2$ norm.
 
 With `bound_multiplier = FiniteBounds()` (the default, as in Applegate et al. 2021), the multiplier $z$ of the variable bounds is the part of the reduced cost $c - A^\top y$ whose sign a finite bound allows, wherever $x$ is.
 For a problem whose variables are all boxed, the dual residual is therefore zero for every $y$, and the complementarity violation $z (x - \text{bound})$ only enters the gap, where it can cancel against $y^\top (Ax - b)$ when $x$ is infeasible.
-`bound_multiplier = ActiveBounds()` keeps a reduced cost in $z$ only where $x$ is on the matching bound and counts it in the dual residual elsewhere.
+`bound_multiplier = ActiveBounds()` keeps a reduced cost in $z$ only where $x$ is on the matching bound and counts it in the dual residual elsewhere (`"finite"` and `"active"` through MOI).
 It is the default of `HPDLP`: its primal weight controller reads the ratio of the dual and primal residuals, which must not vanish structurally.
 
 ## Infeasibility detection
 
-When a problem is infeasible, the iterates diverge, and their differences converge to a direction whose primal or dual part certifies it ([Applegate et al.](https://arxiv.org/abs/2102.04592)).
-At every termination check, two candidate directions (for PDLP, the last step and the displacement since the last restart; for PDHG, the last step and the iterate itself) are first projected onto the sign conditions of a ray, then tested on the original problem:
+When a problem is primal or dual infeasible, PDHG has no fixed point and its iterates $z^k = (x^k, y^k)$ diverge.
+Applegate et al. show that the differences $z^{k+1} - z^k$ then converge to a vector $v$ whose primal or dual part certifies infeasibility, and so do the normalized iterates $z^k / k$ and the normalized averages $\bar{z}^k / k$:
 
-- a dual ray $y$, with reduced cost $r = -A^\top y$, certifies primal infeasibility when $r$ only pairs with finite variable bounds and $p(y; \ell_c, u_c) + p(r; \ell_v, u_v) > 0$;
-- a primal ray $d$ certifies dual infeasibility when $d$ and $Ad$ lie in the recession cones of $[\ell_v, u_v]$ and $[\ell_c, u_c]$ and $c^\top d < 0$.
+> Applegate, David, Mateo Díaz, Haihao Lu, and Miles Lubin. "Infeasibility detection with primal-dual hybrid gradient for large-scale linear programming." *SIAM Journal on Optimization* 34.1 (2024): 459–484. [arXiv:2102.04592](https://arxiv.org/abs/2102.04592)
 
-The error of a ray is the norm of its violation of these cone conditions divided by its objective, which does not depend on its length, and a ray qualifies only if its objective is at least `infeasibility_tol` times the sum of the absolute values of its terms, which rules out rounding noise.
-An instance is `MOI.INFEASIBLE` (resp. `MOI.DUAL_INFEASIBLE`) once that error is at most `infeasibility_tol` (default $10^{-8}$), optimality taking precedence, then primal infeasibility.
+A ray is a direction, so its length does not matter and the $1/k$ normalization can be dropped. The candidates are not identical, though: $z^k / k$ and $(z^k - z^0) / k$ differ by $z^0 / k$, so they only share their limit $v$ (and likewise for the averages).
+At every termination check, CoolPDLP tests two candidates, which only reuse iterates the algorithm already stores:
+
+- the difference of iterates $z^{k} - z^{k-1}$ (the last step), for both PDHG and PDLP;
+- the normalized iterate, unnormalized: $z^k$ itself for PDHG, and the displacement $z^k - z^{\text{restart}}$ since the last restart for PDLP, since a restart moves the iterate and the displacement since the start would mix several restart cycles.
+
+The normalized average is not tested, since the average is reset at every restart of PDLP.
+Each candidate is first projected onto the sign conditions of a ray below, then its error is measured on both the original and the preconditioned problem, and the larger of the two is kept.
+
+### Certificates
+
+Write $p(y; \ell, u) = \ell^\top y^+ - u^\top y^-$ as above, which is the smallest value of $y^\top s$ over $\ell \le s \le u$ (and $-\infty$ if $y$ pairs with an infinite bound).
+
+**Primal infeasibility.** A dual ray $y$, with reduced cost $r = -A^\top y$, certifies that no $x$ satisfies $\ell_v \le x \le u_v$ and $\ell_c \le A x \le u_c$ when
+
+```math
+p(y; \ell_c, u_c) + p(r; \ell_v, u_v) > 0 .
+```
+
+Indeed, for such an $x$, $y^\top (A x) \ge p(y; \ell_c, u_c)$ and $r^\top x \ge p(r; \ell_v, u_v)$, and the two left-hand sides add up to $y^\top A x - y^\top A x = 0$, a contradiction.
+This is Farkas' lemma for the bounded form of the problem: either the problem is feasible, or such a $y$ exists.
+It is also an improving ray of the dual problem, since $(y, r)$ is dual feasible for the cost $c = 0$ with a positive dual objective, so the dual objective is unbounded along it.
+
+**Dual infeasibility.** A primal ray $d$ certifies that the dual problem is infeasible when
+
+```math
+d \in \operatorname{rec}[\ell_v, u_v], \qquad A d \in \operatorname{rec}[\ell_c, u_c], \qquad c^\top d < 0,
+```
+
+where $\operatorname{rec}[\ell, u] = \{d : d_i \ge 0 \text{ if } \ell_i > -\infty, \ d_i \le 0 \text{ if } u_i < \infty\}$ is the recession cone of a box.
+Then, from any feasible $x$, every $x + t d$ with $t \ge 0$ is feasible and its objective decreases without bound, and by Farkas' lemma the dual has no feasible point.
+
+### Errors
+
+The error of a candidate is the norm of its violation of these cone conditions, divided by its objective ($p(y; \ell_c, u_c) + p(r; \ell_v, u_v)$ or $-c^\top d$), which does not depend on its length, and multiplied by the scale $s$ of the data in that objective.
+For a primal ray, $s = 1 + \|c\|$. For a dual ray, $s$ is $1 + \|b\|$, with $b$ the constraint bounds as in the KKT errors, plus the mean magnitude of the variable bounds that $r$ pairs with, $\sum_i |p(r_i; \ell_{v,i}, u_{v,i})| / \|r\|$.
+Without $s$, the error of any candidate would shrink as the bounds or costs grow: if $x$ is feasible, the violation divided by the objective is only known to be at least $1/\|x\|$.
+A candidate qualifies only if its objective is at least `infeasibility_tol` times the sum of the absolute values of its terms, so an infeasibility that small relative to the data is not reported.
+An instance is `MOI.INFEASIBLE` (resp. `MOI.DUAL_INFEASIBLE`) once that error is at most `infeasibility_tol` (default $\sqrt{\epsilon}$, about $1.5 \cdot 10^{-8}$ in `Float64`), optimality taking precedence, then primal infeasibility.
 The certificates are returned in `stats.ray`, in the original space: `stats.ray.y` for primal infeasibility, `stats.ray.x` for dual infeasibility.
 
 Each check costs two more KKT passes (one product by $A$ and $A^\top$ per candidate), counted in `stats.ray_passes` rather than in `stats.kkt_passes`, so they do not count towards `max_kkt_passes`.
-With `infeasibility_tol = nothing`, the detection is removed at the type level: no buffers, no extra passes, and nothing to trace under Reactant.
+With `infeasibility_tol = nothing`, the checks are skipped and the rays stay zero.
 Crossed bounds ($\ell > u$) are reported as infeasible before the solve, without a certificate.
 
 ## Halpern methods
@@ -224,7 +322,7 @@ Crossed bounds ($\ell > u$) are reported as infeasible before the solve, without
 `HPDLP` and `HPRLP` share one outer loop. Write $T$ for an operator that is firmly nonexpansive in a metric $P$. Each step is reflected and anchored (Halpern):
 
 ```math
-z^{k+1} = \frac{k+1}{k+2} \left( \gamma \, (2 T(z^k) - z^k) + (1 - \gamma) \, z^k \right) + \frac{1}{k+2} \, z^0
+z^{k+1} = \frac{k+1}{k+2} \left( (1 + \gamma) \, T(z^k) - \gamma \, z^k \right) + \frac{1}{k+2} \, z^0
 ```
 
 where $k$ counts steps since the last restart and $z^0$ is the anchor. $T(z^k)$ is the reported point.
@@ -253,9 +351,9 @@ This is the method of [Lu, Peng & Yang (2025)](https://arxiv.org/abs/2507.14051)
 | restart decays (suff., nec., art.) | 0.2, 0.5, 0.36 |
 | check frequency | 200 |
 | PID $(k_P, k_I, k_D, \zeta)$ | (0.99, 0.01, 0, 0.3) |
-| preconditioning | Curtis-Reid 20 + Ruiz 10 + Pock-Chambolle |
-| bound/objective rescaling | off (on costs about 15 % more passes on Netlib) |
+| preconditioning | Ruiz 10 + Pock-Chambolle ($\alpha = 1$) + bound/objective rescaling, as in the paper but without its 12 geometric-mean passes |
 | ray candidates | $T(z) - z^0$, $T(z)$ |
+| active-set step size boost | not implemented |
 
 ### HPRLP: HPR-LP
 
@@ -265,12 +363,12 @@ The method is that of [Chen, Sun, Yuan, Zhang & Zhao (2025)](https://doi.org/10.
 
 | | paper | `HPRLP()` |
 |---|---|---|
-| $\lambda$ | power method | 1.01 × power method, grown on the fly when $\|\Delta\|_M^2 < 0$ (never for a frozen instance) |
+| $\lambda$ | power method | 1.01 × power method (relative tolerance, absolute in the released code), grown on the fly when $\|\Delta\|_M^2 < 0$ (never for a frozen instance) |
 | $\sigma_0$ | 1 | $\|b\|/\|c\|$ of the scaled problem |
-| $\sigma$ update | $\|\Delta x\|/(\|\Delta y\|\sqrt\lambda)$ | blended in log space with the $\sigma$ of the best residual, plus a correction near $10^{-9}$ |
+| $\sigma$ update | $\|\Delta x\|/(\|\Delta y\|\sqrt\lambda)$ | blended in log space with the $\sigma$ of the best residual, plus a correction near $10^{-9}$; reset to 1 when $\|\Delta x\|$ or $\|\Delta y\|$ leaves $(10^{-16}, 10^{12})$, as in the paper, but not when the ratio of the relative dual and primal errors leaves $(10^{-8}, 10^8)$, as in the released code |
 | first check | rule-based | always restarts |
-| preconditioning | Ruiz 10 + Pock-Chambolle + $b, c$ scaling | Curtis-Reid 20, then the same |
-| termination | every 150 steps | every 150 steps |
+| preconditioning | Ruiz 10 + Pock-Chambolle ($\alpha = 1$) + $b, c$ scaling | Curtis–Reid 20 first, as in the released code, then the same, with `BoundObjectiveRescaling()` for the $b, c$ scaling |
+| termination | every 150 steps | same |
 | dual residual | | uses $\bar z$ of the splitting |
 | infeasibility | none | ray certificates |
 
@@ -299,20 +397,41 @@ With $\tau = \eta / \omega$ and $\sigma = \eta \omega$, the step size is thus
 ```
 
 times `invnorm_scaling`, recomputed whenever the primal weight $\omega$ changes.
+PDLP and HPDLP start from a primal weight of at least $\|Q\| / \|A\|$, since the weights of a linear program ignore the part $Qx$ of the gradient.
 HPDLP measures its fixed-point residual in the same metric, which adds $-\eta \langle \Delta x, Q \Delta x \rangle$ to the one of linear programs.
 A linear program keeps a `ZeroMatrix` as $Q$, on which all of the above dispatches back to the linear code.
 
+A primal ray $d$ must also satisfy $Qd = 0$ to certify dual infeasibility.
+This holds up to the infeasibility tolerance, like the other conditions: a problem which is only bounded thanks to a tiny curvature, such as $10^{-8}$ next to a cost of order one, can be reported as `DUAL_INFEASIBLE`.
+
+A nonconvex objective is not supported.
+Files are checked for negative $2 \times 2$ principal minors only, and JuMP models by a sparse Cholesky factorization, both up to a relative $10^{-5}$ which leaves room for rounded entries.
+
 An algorithm that does not support quadratic objectives (see [`CoolPDLP.supports_quadratic`](@ref)) throws an `ArgumentError` on a quadratic program.
 
-A variant follows PDQP more closely:
+With `PDLP(; quadratic_momentum = true)`, each step follows [PDQP](https://arxiv.org/abs/2311.07710). At step $k$ of a restart cycle, with $\beta = 2 / (k + 2)$ and $\theta = k / (k + 1)$,
 
-- `PDLP(; quadratic_momentum = true)` takes the momentum of PDQP: the objective is linearized at $x_{md} = (1 - \beta) \bar{x} + \beta x$ with $\beta = 2 / (k + 2)$, the dual step extrapolates with $\theta = k / (k + 1)$, and the step size grows towards $1 / \|A\|$ within each restart cycle.
+```math
+\begin{aligned}
+x_{md} &= (1 - \beta) \bar{x} + \beta x \\
+x^+ &= \mathrm{proj}_{[\ell_v, u_v]}(x - \tau (c + Q x_{md} - A^\top y)) \\
+y^+ &= y - \sigma A \hat{x} - \sigma \, \mathrm{proj}_{[-u_c, -\ell_c]}(y / \sigma - A \hat{x}), \quad \hat{x} = x^+ + \theta (x^+ - x) \\
+(\bar{x}, \bar{y}) &\leftarrow (1 - \beta) (\bar{x}, \bar{y}) + \beta (x^+, y^+)
+\end{aligned}
+```
+
+and the step size grows towards $1 / \|A\|$ within the cycle, since the linearization only sees $\beta \|Q\|$:
+
+```math
+\eta = \frac{k + 2}{\|Q\|/\omega + \sqrt{(k + 2)^2 \|A\|^2 + \|Q\|^2/\omega^2}}
+```
+
+times `invnorm_scaling`. The rest is that of `PDLP()`, not of PDQP: the restart criterion, the update of the primal weight, the preconditioning and the termination test, which only looks at the current iterate and not at the average $\bar{x}$.
+The momentum is not the default: it speeds up most problems with a large $Q$, but slows down some easy ones.
 
 ## Batches
 
 In a batch, each instance stops being updated as soon as it terminates (optimal or certified infeasible): its iterates, KKT errors and status are frozen, while the other instances keep going until all are done or a limit is reached.
-`instance(stats, i)` reports the status and the KKT passes at which instance `i` terminated.
-The batched sparse products still run over every column, so freezing alone saves no work on the products.
-With `batch_compaction = CompactBatch()` (off by default), a batch (outside any Reactant compilation) of at least `min_batch = 4` instances is compacted once at most `max_active_fraction = 0.5` of it is still running: the instances still running are copied into a smaller batch, solved to the end (compacting again if need be) and written back.
-Only PDLP, which restarts the whole batch at once from an average over its instances, can see its iterates change with compaction.
-
+The batched products still run over every column, so freezing alone saves no work on them.
+With `batch_compaction = CompactBatch()`, the instances still running are copied into a smaller batch each time few enough of them are left.
+Compaction does not change the steps of an instance, up to rounding in the products of some matrix types. PDLP is the exception: it decides its restarts from an average over the instances of the batch, so the instances that remain restart at other times, and their iterates, numbers of passes and even their status at a pass limit can differ.

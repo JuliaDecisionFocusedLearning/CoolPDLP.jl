@@ -64,7 +64,7 @@ Read the MPS file at `file` into a [`MILP`](@ref), with
 [QPSReader.jl](https://github.com/JuliaSmoothOptimizers/QPSReader.jl). Rows and columns keep
 the order and the names they have in the file. A maximization problem is turned into a
 minimization one by negating its objective (see [`MILP`](@ref)). The objective matrix `Q` is
-sparse (and read from `QUADOBJ`) by default, or a `ZeroMatrix` with `Val(false)`, as in
+sparse (and read from `QUADOBJ` or `QMATRIX`) by default, or a `ZeroMatrix` with `Val(false)`, as in
 `MILP(qps)` and `MILP(qps, Val(false))`.
 
 MPS is a `Float64`, host-memory format, so the result is a CPU-`Float64` [`MILP`](@ref) built on

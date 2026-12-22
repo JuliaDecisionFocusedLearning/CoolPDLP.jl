@@ -2,6 +2,7 @@ using CoolPDLP
 using CoolPDLP: KKTErrors, Scratch, initialize, instance, kkt_errors!,
     nbinstances, prog_showvalues, relative, restart!, restart_check!, step!,
     termination_status
+import MathOptInterface as MOI
 using MathOptBenchmarkInstances: Netlib, read_instance
 using Random
 using SparseArrays: sparse
@@ -85,8 +86,8 @@ end
         # the initial primal weight can be trivial, so also compare after a restart moved it
         ω_init = copy(state_batch.step_sizes.ω)
         for _ in 1:NSTEPS
-            step!(state_batch, milp_batch)
-            foreach(step!, states, milps)
+            step!(state_batch, milp_batch, algo)
+            foreach((state, milp) -> step!(state, milp, algo), states, milps)
         end
         restart_check!(state_batch, milp_batch, algo)
         restart!(state_batch, milp_batch, algo)
@@ -107,9 +108,9 @@ end
                 initialize(milps[i], copy(sols[i]), algo; starting_time = time())
             end
             for _ in 1:NSTEPS
-                step!(state_batch, milp_batch)
+                step!(state_batch, milp_batch, algo)
                 for i in 1:NBATCH
-                    step!(states[i], milps[i])
+                    step!(states[i], milps[i], algo)
                 end
             end
             # guard against a vacuous comparison: no two instances should coincide
@@ -204,122 +205,129 @@ end
     end
 end
 
+"""
+    spread_batch(nb; m = 6, n = 9)
+
+Batch of `nb` small feasible LPs, whose costs have such different scales that they need very different
+numbers of KKT passes.
+"""
+function spread_batch(nb; m = 6, n = 9)
+    rng = Xoshiro(1)
+    A = sparse(randn(rng, m, n) .* (rand(rng, m, n) .< 0.6))
+    Ax0 = A * rand(rng, n)
+    c = stack(exp(2 * randn(rng)) .* randn(rng, n) for _ in 1:nb)
+    return MILP(; c, lv = zeros(n), uv = fill(2.0, n), A, lc = Ax0 .- 0.1, uc = Ax0 .+ 0.1)
+end
+
+"Set the arrays inside the state `x` to values which are all different, and return `name => array` pairs."
+function fill_leaves!(x, name = "", leaves = Pair{String, Any}[])
+    if x isa AbstractArray{<:Number}
+        x .= eltype(x) == Bool ? isodd.(1:length(x)) : reshape(1:length(x), size(x)) .+ 1000 * length(leaves)
+        push!(leaves, name => x)
+    elseif !(x isa Union{AbstractArray, Number, Nothing})
+        foreach(f -> fill_leaves!(getfield(x, f), "$name.$f", leaves), fieldnames(typeof(x)))
+    end
+    return leaves
+end
+
+leaves(x, name = "") = x isa AbstractArray{<:Number} ? [name => x] :
+    x isa Union{AbstractArray, Number, Nothing} ? Pair{String, Any}[] :
+    reduce(vcat, [leaves(getfield(x, f), "$name.$f") for f in fieldnames(typeof(x))]; init = Pair{String, Any}[])
+
 @testset verbose = true "Batch compaction" begin
-    base = MILP(read_instance(Netlib, "afiro")[1])
-    rng = Xoshiro(2)
-    scales = (1.0, 1.0e-3, 30.0, 0.5, 2.0, 1.0e-2, 10.0, 1.0)
-    C = stack([s * base.c .* (1 .+ 0.05 .* randn(rng, length(base.c))) for s in scales])
-    batch = MILP(; c = C, lv = base.lv, uv = base.uv, A = base.A, lc = base.lc, uc = base.uc)
-    B = length(scales)
-    @testset "columns and scatter_columns! round trip" begin
-        algo = HPDLP()
-        milp, sol = CoolPDLP.preprocess(batch, PrimalDualSolution(batch), algo)
+    algorithms = (PDHG, PDLP, HPDLP, HPRLP)
+    compaction = CompactBatch(; min_batch = 2, max_active_fraction = 0.8)
+
+    # also with as many instances as constraints (6) or variables (9): sizes do not tell the arrays apart
+    @testset "$alg: instances $idx of $nb" for alg in algorithms, (nb, idx) in ((5, [2, 4]), (6, [1, 6]), (9, [3]))
+        algo = alg(; bound_objective_rescaling = CoolPDLP.BoundObjectiveRescaling())
+        milp, sol = preprocess(spread_batch(nb), PrimalDualSolution(spread_batch(nb)), algo)
         state = initialize(milp, sol, algo; starting_time = 0.0)
-        idx = [2, 5, 7]
-        sub = CoolPDLP.columns(state, idx)
+        fill_leaves!(state)
+        sub, sub_milp = instance(state, idx), instance(milp, idx)
         @test typeof(sub) == typeof(state)
-        @test sub.sol.x == state.sol.x[:, idx]
-        @test sub.stats.active == state.stats.active[idx]
-        @test sub.step_sizes.ω == state.step_sizes.ω[idx]
-        @test nbinstances(CoolPDLP.columns(milp, idx)) == length(idx)
-        sub.sol.x .= -1
-        sub.halpern.best_ω .= -2
-        sub.stats.kkt_passes = 123
-        CoolPDLP.scatter_columns!(state, sub, idx)
-        @test all(==(-1), state.sol.x[:, idx])
-        @test !any(==(-1), state.sol.x[:, setdiff(1:B, idx)])
-        @test all(==(-2), state.halpern.best_ω[idx])
-        @test !any(==(-2), state.halpern.best_ω[setdiff(1:B, idx)])
-        @test state.stats.kkt_passes == 123
+        @test typeof(sub_milp) == typeof(milp)
+        @test nbinstances(sub_milp) == length(idx)
+        @test sub_milp.c == milp.c[:, idx]
+        @test sub_milp.lv === milp.lv
+        @test sub_milp.obj_scale == milp.obj_scale[idx]
+        @testset "$name" for ((name, x), (_, x_sub)) in zip(leaves(state), leaves(sub))
+            @test x_sub == (x isa AbstractVector ? x[idx] : x[:, idx])
+            @test !Base.mightalias(x_sub, x)
+        end
     end
-    @testset "Compaction runs once half of the batch is frozen" begin
-        for alg in (PDHG, PDLP, HPDLP, HPRLP), (nfrozen, compacts) in ((3, false), (4, true))
-            algo = alg(; termination_reltol = 1.0e-6, max_kkt_passes = 20_000, batch_compaction = CompactBatch())
-            milp, sol = CoolPDLP.preprocess(batch, PrimalDualSolution(batch), algo)
-            state = initialize(milp, sol, algo; starting_time = 0.0)
-            frozen = 1:nfrozen
-            state.stats.active[frozen] .= false
-            state.stats.instance_status_code[frozen] .= CoolPDLP.status_code(CoolPDLP.MOI.OPTIMAL)
-            x_frozen = state.sol.x[:, frozen]
-            @test CoolPDLP.maybe_compact!(state, milp, algo, CoolPDLP.NoProgress(), false) == compacts
-            if compacts
-                # the instances still running were solved until the sub-batch stopped, the frozen
-                # ones are untouched
-                @test state.sol.x[:, frozen] == x_frozen
-                @test state.stats.kkt_passes > 0
-                @test termination_status(state.stats) != CoolPDLP.MOI.OPTIMIZE_NOT_CALLED
-            else
-                @test state.stats.kkt_passes == 0
+
+    @testset "should_compact" begin
+        active(n, nb) = (1:nb) .<= n
+        @test !CoolPDLP.should_compact(CompactBatch(), active(5, 8))
+        @test CoolPDLP.should_compact(CompactBatch(), active(4, 8))
+        @test !CoolPDLP.should_compact(CompactBatch(), active(1, 3))
+        @test !CoolPDLP.should_compact(CompactBatch(), active(0, 8))
+        # there must be an instance to leave out
+        @test !CoolPDLP.should_compact(CompactBatch(; max_active_fraction = 1.0), active(8, 8))
+        @test CoolPDLP.should_compact(CompactBatch(; max_active_fraction = 1.0), active(7, 8))
+    end
+
+    # PDLP restarts the whole batch at once, from an average over its instances, so its iterates depend
+    # on the compaction
+    @testset "$alg, iteration limit: $limited" for alg in algorithms, limited in (false, true)
+        batch = spread_batch(8)
+        options = (; termination_reltol = 1.0e-6, max_kkt_passes = 20_000, check_every = 20)
+        if limited
+            # stop just before the slowest instance terminates
+            _, stats = solve(batch, alg(; options..., batch_compaction = compaction))
+            options = (; options..., max_kkt_passes = stats.kkt_passes - 20)
+        end
+        sol0, stats0 = solve(batch, alg(; options...))
+        sol1, stats1 = solve(batch, alg(; options..., batch_compaction = compaction))
+        passes = sort(stats1.instance_kkt_passes)
+        # the batch was compacted more than once: some instances terminated well before others
+        @test length(unique(passes)) >= 3 && passes[2] < passes[end - 1]
+        @test termination_status(stats1) == (limited ? MOI.ITERATION_LIMIT : MOI.OPTIMAL)
+        # fewer columns went through the products, but every check is still in the history
+        @test length(stats1.error_history) == stats1.kkt_passes ÷ 20 + 1
+        @test issorted(first.(stats1.error_history))
+        @test last(stats1.error_history)[2] ≈ stats1.err
+        errs = CoolPDLP.kkt_errors!(KKTErrors(sol1), Scratch(sol1), sol1, batch, L2Norm())
+        for i in 1:8
+            status = termination_status(instance(stats1, i))
+            @test (status == MOI.OPTIMAL) == !stats1.active[i]
+            status == MOI.OPTIMAL && @test relative(instance(errs, i)) <= 1.0e-5
+        end
+        if alg != PDLP
+            @test stats1.instance_status_code == stats0.instance_status_code
+            @test stats1.instance_kkt_passes == stats0.instance_kkt_passes
+            @test CoolPDLP.matrix_products(stats1) == CoolPDLP.matrix_products(stats0)
+            @test sol1 ≈ sol0
+            @test all(e1[2] ≈ e0[2] for (e1, e0) in zip(stats1.error_history, stats0.error_history))
+        end
+    end
+
+    @testset "Certificates of instances which terminate at different times" begin
+        # optimal, primal infeasible, dual infeasible, twice each with other costs
+        batch = MILP(;
+            c = [1.0 1.0 -1.0 5.0 2.0 -7.0; 1.0 1.0 0.0 0.1 3.0 0.0], lv = zeros(2), uv = fill(Inf, 2),
+            A = sparse([1.0 1.0; 1.0 -1.0]),
+            lc = [1.0 -Inf 1.0 1.0 -Inf 1.0; -Inf -Inf -Inf -Inf -Inf -Inf],
+            uc = [Inf -1.0 Inf Inf -1.0 Inf; 1.0 Inf Inf 1.0 Inf Inf],
+        )
+        @testset "$alg" for alg in algorithms
+            sol, stats = solve(batch, alg(; check_every = 5, max_kkt_passes = 10_000, batch_compaction = compaction))
+            @test allequal(stats.active) && !allequal(stats.instance_kkt_passes)
+            @test termination_status(stats) == MOI.INFEASIBLE
+            statuses = [termination_status(instance(stats, i)) for i in 1:6]
+            @test statuses == repeat([MOI.OPTIMAL, MOI.INFEASIBLE, MOI.DUAL_INFEASIBLE], 2)
+            for (i, status) in enumerate(statuses)
+                @test iszero(stats.ray.x[:, i]) == (status != MOI.DUAL_INFEASIBLE)
+                @test iszero(stats.ray.y[:, i]) == (status != MOI.INFEASIBLE)
             end
-            # without compaction, nothing happens whatever the batch
-            algo0 = alg(; batch_compaction = NoCompaction())
-            @test !CoolPDLP.maybe_compact!(state, milp, algo0, CoolPDLP.NoProgress(), false)
-        end
-        # the thresholds are configurable
-        for (compaction, compacts) in (
-                (CompactBatch(; max_active_fraction = 0.75), true),
-                (CompactBatch(; min_batch = 100), false),
-            )
-            algo = PDLP(; termination_reltol = 1.0e-6, max_kkt_passes = 20_000, batch_compaction = compaction)
-            milp, sol = CoolPDLP.preprocess(batch, PrimalDualSolution(batch), algo)
-            state = initialize(milp, sol, algo; starting_time = 0.0)
-            state.stats.active[1:2] .= false
-            state.stats.instance_status_code[1:2] .= CoolPDLP.status_code(CoolPDLP.MOI.OPTIMAL)
-            @test CoolPDLP.maybe_compact!(state, milp, algo, CoolPDLP.NoProgress(), false) == compacts
         end
     end
-    # sizes cannot tell a batch of `m` or `n` instances from the shared data, so the copies must
-    # not rely on them
-    @testset "Batch as large as the number of $dim" for dim in ("constraints", "variables")
-        A = sparse([1.0 1 0 0; 0 1 1 0; 0 0 1 1; 1 0 0 1])
-        nb = 4
-        C = 0.5 .+ rand(Xoshiro(3), 4, nb)
-        lp = if dim == "constraints"
-            MILP(; c = C, lv = zeros(4), uv = fill(10.0, 4), A, lc = ones(4), uc = fill(5.0, 4))
-        else
-            # one more constraint, so that only the variables match the batch
-            A5 = [A; sparse([1.0 1 1 1])]
-            MILP(; c = C, lv = zeros(4), uv = fill(10.0, 4), A = A5, lc = ones(5), uc = fill(5.0, 5))
-        end
-        idx = [1, 3]
-        sub_lp = CoolPDLP.columns(lp, idx)
-        @test nbinstances(sub_lp) == length(idx)
-        @test sub_lp.c == C[:, idx]
-        @test sub_lp.lv == lp.lv && sub_lp.uv == lp.uv
-        @test sub_lp.lc == lp.lc && sub_lp.uc == lp.uc
-        algo = HPDLP()
-        milp, sol = CoolPDLP.preprocess(lp, PrimalDualSolution(lp), algo)
-        state = initialize(milp, sol, algo; starting_time = 0.0)
-        sub = CoolPDLP.columns(state, idx)
-        @test sub.sol.x == state.sol.x[:, idx]
-        @test sub.step_sizes.ω == state.step_sizes.ω[idx]
-        @test nbinstances(CoolPDLP.columns(milp, idx)) == length(idx)
-        (sol0, stats0), (sol1, stats1) = map((NoCompaction(), CompactBatch())) do batch_compaction
-            solve(lp, HPDLP(; termination_reltol = 1.0e-6, max_kkt_passes = 20_000, batch_compaction))
-        end
-        @test termination_status(stats1) == termination_status(stats0)
-        @test sol1.x == sol0.x
-    end
-    # only PDLP restarts the whole batch at once, from an average over its instances, so it is
-    # the only algorithm whose iterates depend on the compaction
-    @testset "$alg gives the same result" for alg in (PDHG, HPDLP, HPRLP)
-        r = map((NoCompaction(), CompactBatch())) do batch_compaction
-            solve(batch, alg(; termination_reltol = 1.0e-6, max_kkt_passes = 20_000, batch_compaction))
-        end
-        (sol0, stats0), (sol1, stats1) = r
-        @test termination_status(stats1) == termination_status(stats0)
-        @test stats1.instance_status_code == stats0.instance_status_code
-        @test stats1.instance_kkt_passes == stats0.instance_kkt_passes
-        @test stats1.kkt_passes == stats0.kkt_passes
-        @test sol1.x == sol0.x
-        @test sol1.y == sol0.y
-        @test length(stats1.error_history) == length(stats0.error_history)
-        @test last(stats1.error_history)[2].primal == last(stats0.error_history)[2].primal
-        @test stats1.active == stats0.active
-    end
-    @testset "PDLP" begin
-        sol, stats = solve(batch, PDLP(; termination_reltol = 1.0e-6, max_kkt_passes = 20_000, batch_compaction = CompactBatch()))
-        @test termination_status(stats) == CoolPDLP.MOI.OPTIMAL
-        @test all(relative(instance(stats, i).err) <= 1.0e-6 for i in 1:B)
+
+    @testset "Without a batch" begin
+        milp = instance(spread_batch(2), 1)
+        sol0, stats0 = solve(milp, PDLP())
+        sol1, stats1 = solve(milp, PDLP(; batch_compaction = CompactBatch()))
+        @test sol1.x == sol0.x && stats1.kkt_passes == stats0.kkt_passes
     end
 end

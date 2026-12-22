@@ -6,7 +6,7 @@ using Atomix: Atomix
 using BangBang: add!!, broadcast!!
 using DispatchDoctor: @stable
 using DocStringExtensions: TYPEDFIELDS
-using IterativeSolvers: powm!
+using Krylov: golub_kahan
 using KernelAbstractions: KernelAbstractions, Backend, CPU, @kernel, @index, allocate, get_backend
 import MathOptInterface as MOI
 using ProgressMeter: ProgressUnknown, finish!, next!
@@ -15,10 +15,10 @@ using QPSReader: QPSData, VTYPE_Binary, VTYPE_Integer, readqps
 using StableRNGs: StableRNG
 
 # standard libraries
-using LinearAlgebra: LinearAlgebra, Diagonal, axpby!, diag, dot, mul!, norm
+using LinearAlgebra: LinearAlgebra, Bidiagonal, Diagonal, Hermitian, Symmetric, axpby!, cholesky, diag, dot, issuccess, issymmetric, mul!, norm
 using Logging: NullLogger, with_logger
 using Printf: @sprintf
-using Random: Random, randn!
+using Random: Random
 using SparseArrays: SparseArrays, SparseMatrixCSC, AbstractSparseMatrix, findnz, nnz, nonzeros, nzrange, rowvals, sparse, sprandn
 
 include("public.jl")
@@ -37,6 +37,7 @@ include("public.jl")
     include("utils/quadratic.jl")
 
     include("problems/milp.jl")
+    include("problems/access.jl")
     include("problems/solution.jl")
     include("problems/modify.jl")
     include("problems/mps.jl")
@@ -58,7 +59,7 @@ include("public.jl")
     include("algorithms/pdlp.jl")
     include("algorithms/hpdlp.jl")
     include("algorithms/hprlp.jl")
-    include("components/compaction.jl")
+    include("algorithms/compaction.jl")
 end
 
 include("MOI_wrapper.jl")
@@ -77,6 +78,7 @@ export TerminationNorm, L2Norm, LInfNorm
 export BoundMultiplier, FiniteBounds, ActiveBounds
 export BatchCompaction, NoCompaction, CompactBatch
 @public Algorithm, AbstractAlgorithmKind, specific_parameters, NoParameters
+@public NoRescaling, BoundObjectiveRescaling
 @public KKTErrors, relative, matrix_products
 @public termination_status
 export is_feasible, objective_value

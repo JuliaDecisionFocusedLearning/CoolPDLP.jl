@@ -17,8 +17,9 @@ struct NoCompaction <: BatchCompaction end
     CompactBatch(; min_batch = 4, max_active_fraction = 0.5)
 
 Once at most `max_active_fraction` of a batch of at least `min_batch` instances is still running,
-solve those instances as a smaller batch (see [`maybe_compact!`](@ref)), so that the terminated
-instances stop paying for their columns of the products. A compiled Reactant solve never compacts.
+copy those instances into a smaller batch and go on with it (see [`run_checks!`](@ref)), so that the
+terminated instances stop paying for their columns of the products. The smaller batch can be compacted
+in turn. A compiled Reactant solve never compacts, since its array sizes are fixed.
 """
 Base.@kwdef struct CompactBatch <: BatchCompaction
     "smallest batch that is compacted"

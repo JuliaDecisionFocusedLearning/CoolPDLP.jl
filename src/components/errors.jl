@@ -53,7 +53,7 @@ function KKTErrors(sol::PrimalDualSolution{T}) where {T}
     return KKTErrors(nan(), nan(), nan(), nan(), nan(), nan())
 end
 
-instance(err::KKTErrors, i::Int) = KKTErrors(
+instance(err::KKTErrors, i::InstanceIndex) = KKTErrors(
     instance_num(err.primal, i),
     instance_num(err.primal_scale, i),
     instance_num(err.dual, i),
@@ -120,6 +120,9 @@ relative(err::KKTErrors) = relative!!(batched_similar(err.primal), err)
     absolute!!(dest, err, ω)
 
 Compute the absolute KKT error for primal weight `ω`, column by column, into `dest`.
+
+The errors in `err` are those of the original problem, while `ω` weights the iterates of the
+preconditioned one.
 """
 function absolute!!(dest::BatchedNumber, err::KKTErrors, ω::BatchedNumber)
     (; primal, dual, gap) = err
@@ -133,39 +136,18 @@ end
 
 Fill `err` with the KKT errors of `sol`, one value per column of the batch.
 
-The residuals and the norms of the bounds and the objective are measured in the [`TerminationNorm`](@ref) `norm`.
 The [`BoundMultiplier`](@ref) `rule` splits the reduced cost into the multiplier of the variable bounds and the dual residual.
 
 The errors are those of the original problem, before preconditioning and bound and objective
 rescaling. For a quadratic program, the reduced costs are `c + Q x - Aᵀ y`, the primal
 objective gains `½ xᵀQx` and the dual objective loses it, as in PDQP and HPR-QP.
+
+The residuals and the norms of the bounds and the objective are measured in the [`TerminationNorm`](@ref) `norm`.
 """
 function kkt_errors!(
         err::KKTErrors,
         scratch::Scratch,
         sol::PrimalDualSolution,
-        milp::MILP,
-        norm::TerminationNorm,
-        rule::BoundMultiplier = FiniteBounds(),
-    )
-    return kkt_errors!(err, scratch, sol, nothing, milp, norm, rule)
-end
-
-"""
-    kkt_errors!(err, scratch, sol, z, milp, norm, rule = FiniteBounds())
-
-Same as `kkt_errors!(err, scratch, sol, milp, norm, rule)`, with the reduced costs (multipliers
-of the variable bounds) given by `z` rather than split from `c - Aᵀy` by `rule`.
-`z === nothing` falls back to that split.
-
-[`HPRLP`](@ref) uses it with the `z̄` of its splitting: the dual residual is then
-`‖c - Aᵀy - z‖` and the dual objective uses `z`. `z` is only read.
-"""
-function kkt_errors!(
-        err::KKTErrors,
-        scratch::Scratch,
-        sol::PrimalDualSolution,
-        z_given::Union{Nothing, AbstractVecOrMat},
         milp::MILP{T},
         norm::TerminationNorm,
         rule::BoundMultiplier = FiniteBounds(),
@@ -183,7 +165,7 @@ function kkt_errors!(
     # `err.gap` holds `xᵀQx` until the gap itself is computed
     xQx = add_quadratic_gradient!!(err.gap, scratch.z, c_At_y, Q, x)
     c_At_y .+= c
-    z = bound_multipliers!(scratch.z, c_At_y, x, lv, uv, rule, z_given)
+    z = bound_multipliers!(scratch.z, c_At_y, x, lv, uv, rule)
 
     primal_diff = @. scratch.y = inv(D1.diag) * (A_x - clamp(A_x, lc, uc)) / βr
     err.primal = colnorm!!(err.primal, primal_diff, norm)
@@ -227,14 +209,14 @@ function kkt_errors!(
 end
 
 """
-    bound_multipliers!(dest, c_At_y, x, lv, uv, rule, z)
+    bound_multipliers!(dest, c_At_y, x, lv, uv, rule)
 
-Return the multipliers of the variable bounds for [`kkt_errors!`](@ref): `z` itself when given,
-otherwise the part of the reduced costs `c_At_y` that the [`BoundMultiplier`](@ref) `rule`
-keeps at `x`, written into `dest`.
+Return the multipliers of the variable bounds for [`kkt_errors!`](@ref): the part of the reduced
+costs `c_At_y` that the [`BoundMultiplier`](@ref) `rule` keeps at `x`, written into `dest`, or
+the multipliers of a [`GivenMultipliers`](@ref) rule.
 """
-function bound_multipliers!(dest, c_At_y, x, lv, uv, rule::BoundMultiplier, ::Nothing)
+function bound_multipliers!(dest, c_At_y, x, lv, uv, rule::BoundMultiplier)
     multiplier = reduced_cost_rule(rule)
     return @. dest = multiplier(c_At_y, x, lv, uv)
 end
-bound_multipliers!(_, _, _, _, _, ::BoundMultiplier, z::AbstractVecOrMat) = z
+bound_multipliers!(_, _, _, _, _, rule::GivenMultipliers) = rule.z

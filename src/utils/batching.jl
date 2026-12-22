@@ -9,11 +9,17 @@ function nbinstances end
     instance(x, i)
 
 Return the `i`-th instance of the batch held by `x`, sharing its memory whenever possible.
+
+With a vector of indices, return the smaller batch of these instances, of the same type as `x`. Its
+per-instance arrays are copies, and what all the instances have in common is shared.
 """
 function instance end
 
-instance_vec(v::AbstractVector, ::Int) = v
+const InstanceIndex = Union{Int, AbstractVector{Int}}
+
+instance_vec(v::AbstractVector, ::InstanceIndex) = v
 instance_vec(m::AbstractMatrix, i::Int) = view(m, :, i)
+instance_vec(m::AbstractMatrix, idx::AbstractVector{Int}) = m[:, idx]
 
 """
     BatchedNumber
@@ -64,8 +70,8 @@ batched_similar(val::AbstractVector) = similar(val)
 
 Extract the value of `val` for the `i`-th instance of the batch.
 """
-instance_num(val::Number, ::Int) = val
-instance_num(val::AbstractVector, i::Int) = val[i]
+instance_num(val::Number, ::InstanceIndex) = val
+instance_num(val::AbstractVector, i::InstanceIndex) = val[i]
 
 """
     batched_all(f, args...)
@@ -82,6 +88,22 @@ Average a per-instance quantity over all the instances, yielding a single number
 """
 batched_mean(val::Number) = val
 batched_mean(val::AbstractVector) = sum(val) / length(val)
+
+"""
+    batched_fill(like, val)
+
+Return `val` itself if `like` is a number, or a vector shaped like `like` filled with `val`.
+"""
+batched_fill(::Number, val::Number) = val
+batched_fill(like::AbstractVector, val::Number) = fill!(similar(like, typeof(val)), val)
+
+"""
+    batched_any(cond)
+
+Whether `cond` holds anywhere, for each instance: in a vector, or in each column of a matrix.
+"""
+batched_any(cond::AbstractVector) = any(cond)
+batched_any(cond::AbstractMatrix) = vec(any(cond; dims = 1))
 
 """
     batched_apply!!(f, dest, args...)

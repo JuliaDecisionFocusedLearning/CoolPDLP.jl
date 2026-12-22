@@ -3,7 +3,7 @@
 
 Supertype of the tags `A` in [`Algorithm{A}`](@ref), one per algorithm.
 
-A new algorithm is an abstract subtype `A` of `AbstractAlgorithmKind`, which may add a method to [`specific_parameters`](@ref). Solving with it requires methods of `initialize` and `solve!` for `Algorithm{A}`, returning and updating a subtype of `AbstractState` with methods of `instance` and `nbinstances`.
+A new algorithm is an abstract subtype `A` of `AbstractAlgorithmKind`, which may add a method to [`specific_parameters`](@ref). Solving with it requires methods of `initialize` and `solve!` for `Algorithm{A}`, returning and updating a subtype of `AbstractState` with methods of `instance` and `nbinstances`. For the `batch_compaction` option, its `solve!` must call [`run_checks!`](@ref), and `instance` must accept a vector of indices.
 """
 abstract type AbstractAlgorithmKind end
 
@@ -80,15 +80,15 @@ specific_parameters(::Type{<:AbstractAlgorithmKind}, ::Type) = NoParameters()
         # preconditioning
         chambolle_pock_alpha = 1.0,
         ruiz_iter = 10,
-        geometric_mean_iter = 0,
         curtis_reid_iter = 0,
-        bound_objective_rescaling = false,
+        bound_objective_rescaling = NoRescaling(),
         # step sizes
         invnorm_scaling = 0.9,
         primal_weight_damping = 0.5,
         zero_tol = 1.0e-8,
-        spectral_norm_tol = 1.0e-3,
+        spectral_norm_reltol = 1.0e-3,
         spectral_norm_maxiter = 1000,
+        spectral_norm_restart = 32,
         # restart
         sufficient_decay = 0.2,
         necessary_decay = 0.8,
@@ -106,7 +106,7 @@ specific_parameters(::Type{<:AbstractAlgorithmKind}, ::Type) = NoParameters()
         bound_multiplier = FiniteBounds(),
         max_kkt_passes = 10^5,
         time_limit = Inf,
-        infeasibility_tol = DEFAULT_INFEASIBILITY_TOL,
+        infeasibility_tol = sqrt(eps(T)),
         # specific to algorithm `A`, see `specific_parameters`
         kwargs...
     )
@@ -114,15 +114,14 @@ specific_parameters(::Type{<:AbstractAlgorithmKind}, ::Type) = NoParameters()
 Constructor for algorithm configs.
 
 The algorithm stops when, for every instance, the KKT errors meet
-`error ≤ termination_abstol + termination_reltol * scale` (see
+`error ≤ termination_abstol + termination_reltol * norm` (see
 [`termination_margin!!`](@ref)), with the residuals measured in the norm `termination_norm`
 (a [`TerminationNorm`](@ref)) and the bound multipliers given by `bound_multiplier` (a
 [`BoundMultiplier`](@ref)). The default `termination_abstol = termination_reltol`
-is the purely relative criterion `error / (1 + scale) ≤ termination_reltol`.
+is the purely relative criterion `error / (1 + norm) ≤ termination_reltol`.
 
-With `infeasibility_tol` (default `1e-8`), PDHG and PDLP look for infeasibility
-certificates at every termination check, and stop with `MOI.INFEASIBLE` or
-`MOI.DUAL_INFEASIBLE` once a ray's error is below it (see [`infeasibility_check!`](@ref)). These
+With `infeasibility_tol`, the algorithm looks for infeasibility certificates at every termination
+check, and stops with `MOI.INFEASIBLE` or `MOI.DUAL_INFEASIBLE` once a ray's relative error is below it (see [`infeasibility_check!`](@ref)). These
 checks cost two KKT passes each, which do not count towards `max_kkt_passes`.
 `infeasibility_tol = nothing` removes the detection altogether.
 
@@ -142,15 +141,15 @@ function Algorithm{A}(
         # preconditioning
         chambolle_pock_alpha = 1.0,
         ruiz_iter = 10,
-        geometric_mean_iter = 0,
         curtis_reid_iter = 0,
-        bound_objective_rescaling = false,
+        bound_objective_rescaling = NoRescaling(),
         # step sizes
         invnorm_scaling = 0.9,
         primal_weight_damping = 0.5,
         zero_tol = 1.0e-8,
-        spectral_norm_tol = 1.0e-3,
+        spectral_norm_reltol = 1.0e-3,
         spectral_norm_maxiter = 1000,
+        spectral_norm_restart = 32,
         # restart
         sufficient_decay = 0.2,
         necessary_decay = 0.8,
@@ -168,7 +167,7 @@ function Algorithm{A}(
         bound_multiplier = FiniteBounds(),
         max_kkt_passes = 10^5,
         time_limit = Inf,
-        infeasibility_tol = DEFAULT_INFEASIBILITY_TOL,
+        infeasibility_tol = sqrt(eps(T)),
         kwargs...
     ) where {A <: AbstractAlgorithmKind, T, Ti, M, B}
 
@@ -178,7 +177,6 @@ function Algorithm{A}(
     preconditioning = PreconditioningParameters(;
         chambolle_pock_alpha = _T(chambolle_pock_alpha),
         ruiz_iter,
-        geometric_mean_iter,
         curtis_reid_iter,
         bound_objective_rescaling,
     )
@@ -186,8 +184,9 @@ function Algorithm{A}(
         invnorm_scaling = _T(invnorm_scaling),
         primal_weight_damping = _T(primal_weight_damping),
         zero_tol = _T(zero_tol),
-        spectral_norm_tol = _T(spectral_norm_tol),
-        spectral_norm_maxiter,
+        spectral_norm_reltol = _T(spectral_norm_reltol),
+        spectral_norm_maxiter = Int(spectral_norm_maxiter),
+        spectral_norm_restart = Int(spectral_norm_restart),
     )
     restart = RestartParameters(;
         sufficient_decay = _T(sufficient_decay),
@@ -273,7 +272,7 @@ Apply preconditioning, type conversion and device transfer to `milp_init` and `s
 
 Return a tuple `(milp, sol)`.
 """
-@stable default_union_limit = 2 function preprocess(
+function preprocess(
         milp_init_cpu::MILP,
         sol_init_cpu::PrimalDualSolution,
         algo::Algorithm,
@@ -282,12 +281,6 @@ Return a tuple `(milp, sol)`.
     prec = pdlp_preconditioner(milp_init_cpu, algo.preconditioning)
     milp_cpu = precondition(milp_init_cpu, prec)
     sol_cpu = precondition(sol_init_cpu, prec)
-    # per-instance factors turn shared variable bounds into batched ones, hence a small union
-    if algo.preconditioning.bound_objective_rescaling
-        β, γ = bound_objective_factors(milp_cpu)
-        milp_cpu = rescale_bounds_objective(milp_cpu, β, γ)
-        sol_cpu = rescale_bounds_objective(sol_cpu, β, γ)
-    end
 
     # moving to GPU
     milp = perform_conversion(milp_cpu, algo.conversion)
@@ -330,19 +323,34 @@ function solve(
         sol_init_cpu::PrimalDualSolution,
         algo::Algorithm
     )
+    state, milp = solve_state(milp_init_cpu, sol_init_cpu, algo)
+    return get_solution(state, milp), state.stats
+end
+
+"""
+    solve_state(milp, sol, algo)
+
+Body of [`solve`](@ref), which returns the final state and the preprocessed problem instead.
+"""
+function solve_state(
+        milp_init_cpu::MILP,
+        sol_init_cpu::PrimalDualSolution,
+        algo::Algorithm
+    )
     check_supports_quadratic(milp_init_cpu, algo)
+    check_symmetric(milp_init_cpu.Q)
     starting_time = current_time()
     milp, sol = preprocess(milp_init_cpu, sol_init_cpu, algo)
     state = initialize(milp, sol, algo; starting_time)
     # with a quadratic objective, the box-constrained optimum cannot be read off the data
     trivial_solve = (
-        try_solve_crossed_bounds!(state, milp_init_cpu) ||
-            (!isquadratic(milp.Q) && nbcons(milp) == 0 && try_solve_noconstraints!(state, milp, algo))
+        try_solve_crossed_bounds!(state, milp) ||
+            (nbcons(milp) == 0 && !isquadratic(milp.Q) && try_solve_noconstraints!(state, milp, algo))
     )
     if !trivial_solve
         solve!(state, milp, algo)
     end
-    return get_solution(state, milp), state.stats
+    return state, milp
 end
 
 """
@@ -379,59 +387,30 @@ function try_solve_noconstraints!(state::AbstractState, milp::MILP, algo::Algori
 end
 
 """
-    crossed_bounds(milp)
+    try_solve_crossed_bounds!(state, milp)
 
-Return whether some lower bound of `milp` exceeds the matching upper bound, for each instance.
+Give the instances of `milp` whose lower bound exceeds the matching upper bound somewhere the
+status `MOI.INFEASIBLE`, freeze them (see [`freeze_terminated!`](@ref)), and return whether
+every instance is in this case, so that the solve can be skipped.
 
 Such an instance is trivially infeasible, but its ray certificate would need separate
-multipliers for the lower and upper bounds, which [`infeasibility_check!`](@ref) does not have.
+multipliers for the lower and upper bounds, which [`infeasibility_check!`](@ref) does not have,
+so it is reported without a certificate.
 """
-function crossed_bounds(milp::MILP)
+function try_solve_crossed_bounds!(state::AbstractState, milp::MILP)
     (; lv, uv, lc, uc) = milp
-    crossed_v = vec(any(lv .> uv; dims = 1))
-    crossed_c = vec(any(lc .> uc; dims = 1))
-    crossed = crossed_v .| crossed_c
-    return isbatched(milp) ? Array(crossed) : only(crossed)
-end
-
-"""
-    try_solve_crossed_bounds!(state, milp_cpu)
-
-Terminate with `MOI.INFEASIBLE` right away if every instance of `milp_cpu` has crossed bounds,
-see [`crossed_bounds`](@ref). No ray certificate is available in that case.
-
-When only some instances of a batch have crossed bounds, those are marked `MOI.INFEASIBLE` and
-frozen (see [`freeze_terminated!`](@ref)) before the batch is solved as usual, so that they
-neither keep the batch running until its limit nor end up with a limit status.
-"""
-function try_solve_crossed_bounds!(state::AbstractState, milp_cpu::MILP)
-    crossed = crossed_bounds(milp_cpu)
-    if !batched_all(identity, crossed)
-        mark_crossed_instances!(state.stats, crossed)
-        return false
-    end
-    state.stats.time_elapsed = current_time() - state.stats.starting_time
-    state.stats.termination_status_code = status_code(MOI.INFEASIBLE)
-    state.stats.instance_status_code = batched_fill(
-        state.stats.instance_status_code, status_code(MOI.INFEASIBLE)
+    (; stats) = state
+    crossed = batched_any(lv .> uv) .| batched_any(lc .> uc)
+    infeasible = status_code(MOI.INFEASIBLE)
+    stats.instance_status_code = batched_apply!!(
+        (cr, code) -> ifelse(cr, infeasible, code),
+        stats.instance_status_code, crossed, stats.instance_status_code,
     )
-    return true
-end
-
-"""
-    mark_crossed_instances!(stats, crossed)
-
-Give the instances of a batch flagged in `crossed` the status `MOI.INFEASIBLE` and freeze them.
-Does nothing without batching, or when no instance is flagged.
-"""
-mark_crossed_instances!(::ConvergenceStats, ::Bool) = nothing
-function mark_crossed_instances!(stats::ConvergenceStats, crossed::AbstractVector{Bool})
-    any(crossed) || return nothing
-    codes = Array(stats.instance_status_code)
-    codes[crossed] .= status_code(MOI.INFEASIBLE)
-    copyto!(stats.instance_status_code, codes)
     freeze_terminated!(stats)
-    return nothing
+    batched_all(identity, crossed) || return false
+    stats.time_elapsed = current_time() - stats.starting_time
+    stats.termination_status_code = infeasible
+    return true
 end
 
 function solve(
@@ -447,9 +426,9 @@ end
 
 Modify `state` in-place to solve the continuous relaxation of `milp` using the algorithm defined by `algo`.
 
-Unlike [`solve`](@ref), `solve!` does not look for crossed bounds (see [`crossed_bounds`](@ref)),
-a host-side check: call [`try_solve_crossed_bounds!`](@ref) first, and skip `solve!` when it
-returns `true`.
+Bounds that cross (`l > u`) are not detected here, and may end in `MOI.OPTIMAL`. [`solve`](@ref) checks
+them with [`try_solve_crossed_bounds!`](@ref) first: code that calls `solve!` directly, compiled with
+Reactant for instance, should do the same, and skip `solve!` if it returns `true`.
 """
 function solve! end
 
@@ -461,6 +440,13 @@ errors of its termination check, as a tuple to splat into [`kkt_errors!`](@ref).
 """
 termination_rule(algo::Algorithm) = (algo.generic.termination_norm, algo.generic.bound_multiplier)
 
+"""
+    termination_rule(state, algo)
+
+The rule of [`termination_rule(algo)`](@ref), for an algorithm whose multipliers are part of its `state`.
+"""
+termination_rule(::AbstractState, algo::Algorithm) = termination_rule(algo)
+
 function termination_check!(
         state::AbstractState,
         milp::MILP,
@@ -468,9 +454,9 @@ function termination_check!(
     )
     (; sol, scratch, stats) = state
     update_time_elapsed!(stats, algo.generic.time_limit)
-    kkt_errors!(stats.err, scratch, sol, milp, termination_rule(algo)...)
+    kkt_errors!(stats.err, scratch, sol, milp, termination_rule(state, algo)...)
     stats.extra_products += 2
-    # dispatches to a no-op when the detection is disabled (`state.infeas === nothing`): that
+    # dispatches to a no-op when the detection is disabled (`infeasibility_tol === nothing`): that
     # is a type-level choice, so it costs nothing and is resolved at trace time under Reactant
     infeasibility_check!(
         stats, state.infeas, scratch, ray_candidates(state)..., milp,
@@ -533,7 +519,37 @@ finish_progress!(prog) = finish!(prog)
 finish_progress!(::NoProgress) = nothing
 
 function get_solution(state::AbstractState, milp::MILP)
-    (; bound_scale, obj_scale) = milp
-    sol = rescale_bounds_objective(state.sol, inv.(bound_scale), inv.(obj_scale))
-    return unprecondition(sol, Preconditioner(milp))
+    return unprecondition(state.sol, Preconditioner(milp))
+end
+
+"""
+    get_bound_multipliers(state, milp, algo)
+
+Return the multipliers of the variable bounds with which the termination check of `algo` judged
+the solution of `state` (see [`BoundMultiplier`](@ref)), back in the original space.
+
+Another split of the reduced cost can make the dual objective of an optimal solution arbitrarily
+wrong, since the small multiplier it gives to a large bound counts in full.
+"""
+function get_bound_multipliers(state::AbstractState, milp::MILP, algo::Algorithm)
+    z = if nbcons(milp) == 0 && !isquadratic(milp.Q)
+        # the solution is read off the bounds, without running the algorithm
+        split_reduced_cost(state.sol, milp, FiniteBounds())
+    else
+        final_bound_multipliers(state, milp, algo)
+    end
+    return (milp.D2 \ z) ./ transpose(milp.obj_scale)
+end
+
+"[`get_bound_multipliers`](@ref) in the scaled space of `milp`, after a run of the algorithm."
+function final_bound_multipliers(state::AbstractState, milp::MILP, algo::Algorithm)
+    return split_reduced_cost(state.sol, milp, last(termination_rule(state, algo)))
+end
+
+"Multipliers of the variable bounds that `rule` gives for `sol`."
+function split_reduced_cost(sol::PrimalDualSolution, milp::MILP, rule::BoundMultiplier)
+    (; c, At, Q, lv, uv) = milp
+    (; x, y) = sol
+    reduced_cost = .-subtract_quadratic_gradient!(At * y .- c, Q, x)
+    return bound_multipliers!(similar(reduced_cost), reduced_cost, x, lv, uv, rule)
 end

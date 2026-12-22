@@ -22,7 +22,7 @@ function Scratch(sol::PrimalDualSolution{T}) where {T}
 end
 
 nbinstances((; x)::Scratch) = size(x, 2)
-function instance(scratch::Scratch, i::Int)
+function instance(scratch::Scratch, i::InstanceIndex)
     return Scratch(
         instance_vec(scratch.x, i),
         instance_vec(scratch.y, i),
