@@ -427,4 +427,4 @@ and the step size grows towards $1 / \|A\|$ within the cycle, since the lineariz
 ```
 
 times `invnorm_scaling`. The rest is that of `PDLP()`, not of PDQP: the restart criterion, the update of the primal weight, the preconditioning and the termination test, which only looks at the current iterate and not at the average $\bar{x}$.
-The momentum is not the default: it speeds up most problems with a large $Q$, but slows down some easy ones.
+The momentum is not the default: it solves some problems on which `PDLP()` stalls, but needs more steps on most of the others.
