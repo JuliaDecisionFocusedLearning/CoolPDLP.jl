@@ -103,7 +103,7 @@ function precondition(milp::MILP, prec::Preconditioner)
     new_prec = prec * Preconditioner(milp)
     milp_p = MILP(;
         c = c_p,
-        c0,  # the objective value is the same in both scales
+        c0,  # never rescaled: `objective_value` divides `cᵀx` by `β γ` instead
         lv = lv_p,
         uv = uv_p,
         A = A_p,
@@ -277,13 +277,13 @@ struct BoundObjectiveRescaling <: AbstractRescaling end
 
 $(TYPEDFIELDS)
 """
-@kwdef struct PreconditioningParameters{T <: Number, I <: Number, R <: AbstractRescaling}
+@kwdef struct PreconditioningParameters{T <: Number, I <: Number, C <: Number, R <: AbstractRescaling}
     "norm parameter in the Chambolle-pock preconditioner"
     chambolle_pock_alpha::T
     "iteration parameter in the Ruiz preconditioner"
     ruiz_iter::I
     "number of Curtis–Reid rounds before Ruiz (zero turns it off)"
-    curtis_reid_iter::I = 0
+    curtis_reid_iter::C = 0
     "rescaling of the bounds and the objective after preconditioning"
     bound_objective_rescaling::R = NoRescaling()
 end
