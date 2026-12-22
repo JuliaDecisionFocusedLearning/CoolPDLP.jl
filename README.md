@@ -56,6 +56,7 @@ set_attribute(model, "algorithm", CoolPDLP.HPDLP)
 | `PDLP` (default) | restarted averaged PDHG, as in PDLP and cuPDLP |
 | `HPDLP` | reflected restarted Halpern PDHG, as in cuPDLPx |
 | `HPRLP` | Halpern Peaceman–Rachford, as in HPR-LP |
+| `HSDPDLP` | reflected restarted Halpern PDHG on a homogeneous self-dual embedding, as in H-PDLP |
 
 ## Why a new package?
 
@@ -98,6 +99,7 @@ A whole solve can be compiled with [`Reactant.jl`](https://github.com/EnzymeAD/R
 - [cuPDLP-C: A Strengthened Implementation of cuPDLP for Linear Programming by C language](https://arxiv.org/abs/2312.14832), Lu et al. (2024)
 - [cuPDLPx: A Further Enhanced GPU-Based First-Order Solver for Linear Programming](https://arxiv.org/abs/2507.14051), Lu et al. (2025)
 - [HPR-LP: An implementation of an HPR method for solving linear programming](https://arxiv.org/abs/2408.12179), Chen et al. (2024)
+- [H-PDLP: GPU-Accelerated Linear Programming via Generalized PDHG and Homogeneous Self-Dual Embedding](https://arxiv.org/abs/2610.17695), Lu & Tang (2026)
 - [PDLP: A Practical First-Order Method for Large-Scale Linear Programming](https://arxiv.org/abs/2501.07018), Applegate et al. (2025)
 - [An Overview of GPU-based First-Order Methods for Linear Programming and Extensions](https://arxiv.org/abs/2506.02174v1), Lu & Yang (2025)
 

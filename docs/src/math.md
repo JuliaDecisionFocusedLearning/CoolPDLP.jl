@@ -320,7 +320,7 @@ Crossed bounds ($\ell > u$) are reported as infeasible before the solve, without
 
 ## Halpern methods
 
-`HPDLP` and `HPRLP` share one outer loop. Write $T$ for an operator that is firmly nonexpansive in a metric $P$. Each step is reflected and anchored (Halpern):
+`HPDLP`, `HPRLP` and `HSDPDLP` share one outer loop. Write $T$ for an operator that is firmly nonexpansive in a metric $P$. Each step is reflected and anchored (Halpern):
 
 ```math
 z^{k+1} = \frac{k+1}{k+2} \left( (1 + \gamma) \, T(z^k) - \gamma \, z^k \right) + \frac{1}{k+2} \, z^0
@@ -372,4 +372,30 @@ The method is that of [Chen, Sun, Yuan, Zhang & Zhao (2025)](https://doi.org/10.
 | termination | every 150 steps | same |
 | dual residual | | uses $\bar z$ of the splitting |
 | infeasibility | none | ray certificates |
+
+### HSDPDLP: homogeneous self-dual H-PDLP
+
+This follows [Lu & Tang, arXiv:2610.17695](https://arxiv.org/abs/2610.17695). The LP is embedded as $z = (\tau, x, \alpha, y) \in \mathcal{K}$, $Qz \in \mathcal{K}^*$, where:
+
+- $\mathcal{K} = K[\ell_v, u_v] \times K[\ell_c, u_c]^*$ is a product of box cones $K[\ell, u] = \mathrm{cl}\{(\tau, x) : \tau > 0, \ell\tau \leq x \leq u\tau\}$;
+- $Qz = (-c^\top x - \alpha, \; c\tau - A^\top y, \; \tau, \; Ax)$ is skew-symmetric.
+
+PDHG on this embedding projects $(\alpha, y)$ onto $K[\ell_c, u_c]^*$ by Moreau's identity. It projects $(\tau, x)$ onto $K[\ell_v, u_v]$ implicitly in $\tau$. Both projections reduce to a scalar root of a continuous, increasing, piecewise-linear function, found by a safeguarded Newton method.
+
+The restarts are those of HPDLP, in the metric of eq. 28 of the paper. Each restart point is rescaled homogeneously (eq. 56), and the primal weight follows a PI controller that is held while $\kappa^+/(\tau + \kappa^+) > 0.9$.
+A point with $\tau > 0$ yields $(x, y)/\tau$. As $\tau \to 0$ with $\kappa > 0$, the $(x, y)$ block tends to an infeasibility certificate. CoolPDLP does not read it from $\kappa$: the usual ray detection tests the $(x, y)$ block of $T(z)$ and its displacement since the last restart, whatever $\tau$ and $\kappa$ are, and $\kappa$ only steers the primal weight.
+
+| | paper | `HSDPDLP()` |
+|---|---|---|
+| Newton tolerance $\epsilon_N$ | $10^{-6}$ | $10^{-9}$ |
+| Newton stopping | $\lvert g\rvert \leq d_{\min}\epsilon/(1+\epsilon)\,\tau$, or bracket | also stops once the Newton step no longer moves $\tau$ |
+| Newton warm start | previous root | previous root, rescaled with the restart point |
+| anchor | $(1, 0, 1, 0)$ | the same from the default start; $(1, x^0, p(-y^0; \ell_c, u_c), y^0)$ from a start with $y^0 \neq 0$, which makes an optimal pair a fixed point |
+| preconditioning | geometric mean 12 + Ruiz 10 + Pock-Chambolle ($\alpha = 1$) + bound/objective rescaling | the same without the geometric mean; the rescaling is done in the embedding, with the norm of the paper |
+| optimality test | best of $r_{\text{act}}$ and $\Pi_R(q)$ | the same; $r_{\text{act}}$ ignores the sign of $q$ for fixed variables |
+| certificate tolerance | $10^{-9}$ for $T(z)$, $10^{-10}$ for its displacement | `infeasibility_tol` for both ($\sqrt{\epsilon}$ by default), no detection with `nothing` |
+| certificate test | violation over objective, in the $\ell_\infty$ norm, on the original problem | [the test of the other algorithms](@ref "Infeasibility detection"): $\ell_2$ norm, larger of the original and preconditioned violations, relative to the bounds or costs, objective not negligible next to its terms |
+| certificates | normalized to objective $1$ | not normalized |
+
+`stats.algorithm.newton_iterations` counts the evaluations of the scalar root functions per instance. [`matrix_products`](@ref CoolPDLP.matrix_products) counts every product by $A$ or $A^\top$ after the norm estimate, including those of the restart metric and of the termination tests.
 

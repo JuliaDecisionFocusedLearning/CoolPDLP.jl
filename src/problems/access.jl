@@ -18,3 +18,12 @@ lp_mul_A!(out, milp::MILP, x) = mul!(out, milp.A, x)
 
 "Product `Aᵀ * y` into `out`, the adjoint of [`lp_mul_A!`](@ref)."
 lp_mul_At!(out, milp::MILP, y) = mul!(out, milp.At, y)
+
+"""
+    lp_operators(milp)
+
+The constraint matrix and its transpose `(A, At)`, as objects that `mul!` multiplies, for an
+algorithm that keeps them in its own state (like the embedding of [`HSDPDLP`](@ref)) rather than
+reaching them through `milp` at every product.
+"""
+lp_operators(milp::MILP) = (milp.A, milp.At)
