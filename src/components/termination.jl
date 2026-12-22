@@ -139,12 +139,11 @@ end
 Total number of products by `A` or `Aᵀ` made by the solver: two per KKT pass and per KKT pass
 of the infeasibility checks (`stats.ray_passes`), plus `stats.extra_products`, which counts every
 other product (initial KKT errors, termination and restart checks, including the fixed-point
-residuals of the Halpern methods). It is comparable across
+residuals of the Halpern methods), except those of the norm estimate at initialization. It is comparable across
 algorithms, whereas `kkt_passes` leaves out the work that differs between them. For an instance
 of a batch, the last two terms are those of the whole batch, which counts on until every
 instance has terminated.
 """
-# the products of the norm estimate, before the solve, are not counted
 matrix_products(stats::ConvergenceStats) = 2 * (stats.kkt_passes + stats.ray_passes) + stats.extra_products
 
 """
