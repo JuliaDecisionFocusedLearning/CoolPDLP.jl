@@ -1,8 +1,8 @@
 using CoolPDLP
 using CoolPDLP: IterationCounter, KKTErrors, RestartParameters, RestartStats, Scratch,
     absolute!!, batched_mean, batched_similar, initialize, kkt_errors!, nbinstances,
-    restart_check!, save_last!, should_restart, step!
-using Random
+    restart_check!, save_last!, should_restart, solve!, step!
+using Random: Random, Xoshiro
 using Test
 
 @testset "Recorded errors match their names" begin
@@ -20,7 +20,7 @@ using Test
         restart_check!(state, milp, algo)
 
         (; restart_stats) = state
-        fresh(sol) = kkt_errors!(KKTErrors(sol), Scratch(sol), sol, milp)
+        fresh(sol) = kkt_errors!(KKTErrors(sol), Scratch(sol), sol, milp, L2Norm())
         @test restart_stats.err_current ≈ fresh(state.sol)
         @test restart_stats.err_avg ≈ fresh(state.sol_avg)
         @test restart_stats.err_last ≈ fresh(state.sol_last)
@@ -53,4 +53,19 @@ end
 
     # the aggregation reaches the restart parameters through the algorithm constructor
     @test PDLP(; restart_batch_aggregation = maximum).restart.batch_aggregation === maximum
+end
+
+@testset "Restarts do not depend on the termination norm" begin
+    milp, _ = CoolPDLP.random_milp_and_sol(Xoshiro(0), 20, 30, 0.4)
+    function run(norm)
+        algo = PDLP(; termination_reltol = 0.0, termination_norm = norm, max_kkt_passes = 500)
+        state = initialize(milp, PrimalDualSolution(milp), algo; starting_time = time())
+        return solve!(state, milp, algo)
+    end
+    state2, stateinf = run(L2Norm()), run(LInfNorm())
+    @test state2.iteration.outer > 0  # restarts happened
+    @test state2.iteration.outer == stateinf.iteration.outer
+    @test state2.sol.x == stateinf.sol.x
+    @test state2.sol.y == stateinf.sol.y
+    @test isapprox(state2.restart_stats.err_restart, stateinf.restart_stats.err_restart; atol = 0, rtol = 0)
 end

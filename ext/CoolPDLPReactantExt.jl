@@ -244,9 +244,9 @@ function launch_parameters(algo::CoolPDLP.Algorithm{A}) where {A}
         algo.conversion, algo.preconditioning, algo.step_size, algo.restart,
         CoolPDLP.GenericParameters(;
             show_progress = false, algo.generic.check_every,
-            record_error_history = false, time_limit = Inf,
+            record_error_history = false, time_limit = Inf, algo.generic.termination_norm,
         ),
-        algo.termination,
+        algo.termination, algo.specific,
     )
 end
 
@@ -370,12 +370,12 @@ end
 # Strictly more specific than the solvers' own `solve!`, and only for arrays outside of a
 # compilation: under `@compile`, the arrays are traced and the ordinary loop is traced instead.
 function CoolPDLP.solve!(
-        state::CoolPDLP.PDHGState{T, V}, milp::CoolPDLP.MILP, algo::CoolPDLP.Algorithm{:PDHG}
+        state::CoolPDLP.PDHGState{T, V}, milp::CoolPDLP.MILP, algo::CoolPDLP.Algorithm{CoolPDLP.PDHG}
     ) where {T <: Number, V <: ConcreteRVecOrMat{T}}
     return host_driven_solve!(state, milp, algo)
 end
 function CoolPDLP.solve!(
-        state::CoolPDLP.PDLPState{T, V}, milp::CoolPDLP.MILP, algo::CoolPDLP.Algorithm{:PDLP}
+        state::CoolPDLP.PDLPState{T, V}, milp::CoolPDLP.MILP, algo::CoolPDLP.Algorithm{CoolPDLP.PDLP}
     ) where {T <: Number, V <: ConcreteRVecOrMat{T}}
     return host_driven_solve!(state, milp, algo)
 end

@@ -5,6 +5,10 @@ Union of the sparse formats that CoolPDLP implements with its own kernels.
 """
 const GPUSparseMatrix = Union{GPUSparseMatrixCOO, GPUSparseMatrixCSR, GPUSparseMatrixELL}
 
+# The formats are not wrappers around another array: say so, so that packages walking the
+# wrapper chain (e.g. Reactant's `ancestor`) do not have to guess, and warn.
+Adapt.parent_type(::Type{M}) where {M <: GPUSparseMatrix} = M
+
 # The formats implement `sparse_mul!`, and `mul!` forwards to it with exactly the signatures of
 # `sparse_mul!`: a broader one would be ambiguous with LinearAlgebra's generic `mul!`, and would
 # also catch the products with mismatched storage that this generic `mul!` used to serve.
@@ -71,6 +75,35 @@ colnorm!!(::Number, v::AbstractVector) = norm(v)
 function colnorm!!(dest::AbstractVector, m::AbstractMatrix)
     sum!(abs2, transpose(dest), m)
     dest .= sqrt.(dest)
+    return dest
+end
+
+"""
+    TerminationNorm
+
+Norm in which the termination check measures the KKT errors: [`L2Norm`](@ref) (the default)
+or [`LInfNorm`](@ref).
+"""
+abstract type TerminationNorm end
+
+"Euclidean norm, see [`TerminationNorm`](@ref)."
+struct L2Norm <: TerminationNorm end
+
+"Largest absolute value, see [`TerminationNorm`](@ref)."
+struct LInfNorm <: TerminationNorm end
+
+"""
+    colnorm!!(dest, x, norm::TerminationNorm)
+
+Compute the norm `norm` of `x`, or one norm per column if `x` is batched, into
+`dest`. An empty column has norm zero.
+"""
+colnorm!!(dest, x::AbstractVecOrMat, ::L2Norm) = colnorm!!(dest, x)
+colnorm!!(::Number, v::AbstractVector{T}, ::LInfNorm) where {T} = mapreduce(abs, max, v; init = zero(T))
+function colnorm!!(dest::AbstractVector, m::AbstractMatrix, ::LInfNorm)
+    # the absolute values are nonnegative, so zero is a neutral starting point for `max`
+    fill!(dest, zero(eltype(dest)))
+    Base.mapreducedim!(abs, max, transpose(dest), m)
     return dest
 end
 

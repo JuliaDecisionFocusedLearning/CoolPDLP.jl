@@ -42,7 +42,7 @@ Atomix = "1.1.2"
 BangBang = "0.4.9"
 CUDA = "6.0.0"
 DispatchDoctor = "0.4.26"
-DocStringExtensions = "0.9.5"
+DocStringExtensions = "0.9.5, 0.10"
 # KernelAbstractions 0.9 and GPUArrays 11 are only allowed for Reactant, which does not support
 # KernelAbstractions 0.10 yet: drop them once https://github.com/EnzymeAD/Reactant.jl/pull/3581
 # is released.
