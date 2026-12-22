@@ -15,27 +15,6 @@ const Structural = Union{
     CoolPDLP.GPUSparseMatrix, CoolPDLP.GenericParameters, CoolPDLP.ConversionParameters,
 }
 
-# The clock is host data through and through: tracing leaves it as it is, so that no `Float64`
-# enters a compiled program (some accelerators, like Metal, cannot hold one). A compiled solve
-# reaches it through the traced `clock_id` of the stats instead.
-function Reactant.traced_type_inner(
-        @nospecialize(T::Type{<:CoolPDLP.HostClock}),
-        seen,
-        mode::Reactant.TraceMode,
-        @nospecialize(track_numbers::Type),
-        @nospecialize(ndevices),
-        @nospecialize(runtime),
-    )
-    return T
-end
-
-function Reactant.make_tracer(
-        seen, @nospecialize(prev::CoolPDLP.HostClock), @nospecialize(path), mode; kwargs...,
-    )
-    mode == Reactant.TracedToTypes && (push!(path, typeof(prev)); return nothing)
-    return prev
-end
-
 function Reactant.traced_type_inner(
         @nospecialize(T::Type{<:Structural}),
         seen,
@@ -63,34 +42,24 @@ function Reactant.make_tracer(
 end
 
 """
-    TimeLimitCheck(time_limit)
+    write_time_elapsed!(out, starting_time_ns)
 
-Host callback behind the overlay of [`CoolPDLP.check_time_limit!`](@ref): updates the elapsed
-time of the clock whose id it gets as input (see [`CoolPDLP.CLOCK_REGISTRY`](@ref)), and
-writes whether it has reached `time_limit` into its single `UInt8` output.
-
-The clock is looked up by id at each call rather than captured while tracing, so a compiled
-`solve!` called on another state than the one it was compiled with updates the clock of that
-other state. `time_limit` is a constant of the compiled program, like the other generic
-parameters.
+Host callback behind the overlay of [`CoolPDLP.check_time_limit!`](@ref): writes the time elapsed
+since `starting_time_ns` into `out`, in nanoseconds.
 
 `Reactant.Ops.julia_callback` hands the callback its output buffers first and its inputs
 afterwards. A `()`-shaped output arrives dereferenced, with nothing to write into, hence the
-`(1,)` shape, while the scalar id arrives as a value. Uses `fill!` because CUDA.jl refuses
-`out[1] = ...` on a device buffer.
+`(1,)` shape of `out`, while the scalar input arrives as a value. Uses `fill!` because CUDA.jl
+refuses `out[1] = ...` on a device buffer.
 """
-struct TimeLimitCheck
-    time_limit::Float64
-end
-
-function (check::TimeLimitCheck)(out::AbstractVector{UInt8}, id)
-    reached = CoolPDLP.update_registered_clock!(scalar_id(id), check.time_limit)
-    fill!(out, reached)
+function write_time_elapsed!(out::AbstractVector{Int64}, starting_time_ns)
+    now = CoolPDLP.to_nanoseconds(CoolPDLP.current_time())
+    fill!(out, now - host_integer(starting_time_ns))
     return nothing
 end
 
-scalar_id(id::Integer) = UInt32(id)
-scalar_id(id::AbstractArray{<:Integer}) = UInt32(only(Array(id)))
+host_integer(x::Integer) = Int64(x)
+host_integer(x::AbstractArray{<:Integer}) = Int64(only(Array(x)))
 
 """
     closure_cfunctions_supported()
@@ -146,12 +115,12 @@ function traced_time_limit_check(stats::CoolPDLP.ConvergenceStats, time_limit::N
     host_callbacks_supported() ||
         return (warn_no_time_limit(); Reactant.Ops.constant(false)::Reactant.TracedRNumber{Bool})
     out = Reactant.Ops.julia_callback(
-        TimeLimitCheck(Float64(time_limit)), ((UInt8, (1,)),), stats.clock_id;
-        has_side_effect = true,
+        write_time_elapsed!, ((Int64, (1,)),), stats.starting_time_ns; has_side_effect = true,
     )
-    # a reduction, since a traced array cannot be indexed, and `any` rather than `sum`, which
-    # would widen the `UInt8` to a `UInt64` on the device
-    return any(!iszero, out)::Reactant.TracedRNumber{Bool}
+    # a reduction, since a traced array cannot be indexed
+    stats.time_elapsed_ns = sum(out)
+    limit = CoolPDLP.to_nanoseconds(time_limit)
+    return (stats.time_elapsed_ns >= limit)::Reactant.TracedRNumber{Bool}
 end
 
 """
@@ -163,6 +132,25 @@ const ConcreteRVecOrMat{T} = Union{
     Reactant.ConcretePJRTArray{T, 1}, Reactant.ConcretePJRTArray{T, 2},
     Reactant.ConcreteIFRTArray{T, 1}, Reactant.ConcreteIFRTArray{T, 2},
 }
+
+const ConcreteNumber = Union{Reactant.ConcretePJRTNumber, Reactant.ConcreteIFRTNumber}
+const ConcreteArray = Union{Reactant.ConcretePJRTArray, Reactant.ConcreteIFRTArray}
+
+"""
+    device_number(old, x)
+
+Copy the plain number `x` to wherever the device number `old` lives.
+"""
+device_number(old::Reactant.ConcretePJRTNumber, x::T) where {T <: Number} = Reactant.ConcretePJRTNumber{T}(
+    x; client = Reactant.XLA.client(old), device = Reactant.XLA.device(old), old.sharding
+)
+device_number(old::Reactant.ConcreteIFRTNumber, x::T) where {T <: Number} = Reactant.ConcreteIFRTNumber{T}(
+    x; client = Reactant.XLA.client(old), device = Reactant.XLA.device(old), old.sharding
+)
+device_number(::Number, x::Number) = Reactant.ConcreteRNumber(x)
+
+CoolPDLP.number_like(old::Reactant.ConcretePJRTNumber{T}, x::Number) where {T} = device_number(old, convert(T, x))
+CoolPDLP.number_like(old::Reactant.ConcreteIFRTNumber{T}, x::Number) where {T} = device_number(old, convert(T, x))
 
 """
     CHECKS_PER_LAUNCH
@@ -179,7 +167,8 @@ const CHECKS_PER_LAUNCH = Ref(0)
     TARGET_LAUNCH_SECONDS
 
 Wall time that an adaptive launch aims for. Launch overhead is amortized over that long, and
-the time limit is overshot by about that much at most.
+the time limit is overshot by about that much, or by one check if a single one takes longer.
+The first launch runs one check of unknown length.
 """
 const TARGET_LAUNCH_SECONDS = Ref(0.02)
 
@@ -208,9 +197,8 @@ end
 """
     LAUNCH_CACHE
 
-Compiled launches of host-driven solves, keyed by everything that tracing bakes in: the
-argument types, the array shapes and devices, and the structural parameters (see
-[`collect_shapes!`](@ref)). The number of checks is traced, so it is not part of the key.
+Compiled launches of host-driven solves, by the [`launch_key`](@ref) of the arguments they were
+compiled for.
 
 It keeps at most `LAUNCH_CACHE_LIMIT[]` executables, evicting the least recently used one,
 so that a long session solving many shapes does not keep every compiled program alive.
@@ -223,37 +211,40 @@ const LAUNCH_CACHE_LIMIT = Ref(32)
 const LAUNCH_CACHE_LOCK = ReentrantLock()
 
 """
-    run_cached_launch!(compile, key, args...)
+    cached_launch!(compile, key)
 
-Call the compiled launch of `key` on `args`, compiling it with `compile()` on a miss (see
-[`LAUNCH_CACHE`](@ref)), and return `nothing`. The launch is called here rather than returned,
-since the cache holds executables of many types.
+Return the compiled launch of `key`, compiling it with `compile()` on a miss (see
+[`LAUNCH_CACHE`](@ref)).
 """
-function run_cached_launch!(compile, key, args...)
-    launch = @lock LAUNCH_CACHE_LOCK begin
+function cached_launch!(compile, key)
+    return @lock LAUNCH_CACHE_LOCK begin
         i = findfirst(isequal(key), LAUNCH_CACHE_ORDER)
         if i === nothing
+            launch = compile()
             while length(LAUNCH_CACHE_ORDER) >= max(LAUNCH_CACHE_LIMIT[], 1)
                 delete!(LAUNCH_CACHE, popfirst!(LAUNCH_CACHE_ORDER))
             end
-            LAUNCH_CACHE[key] = compile()
+            LAUNCH_CACHE[key] = launch
         else
             deleteat!(LAUNCH_CACHE_ORDER, i)
         end
         push!(LAUNCH_CACHE_ORDER, key)
         LAUNCH_CACHE[key]
     end
-    launch(args...)
-    return nothing
 end
 
-"Copy of `algo` without a time limit, which the host-driven solve enforces itself."
-function without_time_limit(algo::CoolPDLP.Algorithm{A}) where {A}
+"""
+    launch_parameters(algo)
+
+Copy of `algo` for the compiled launches: without a time limit, which the host enforces itself, and
+without the progress bar and the error history, which a compiled program cannot update.
+"""
+function launch_parameters(algo::CoolPDLP.Algorithm{A}) where {A}
     return CoolPDLP.Algorithm{A}(
         algo.conversion, algo.preconditioning, algo.step_size, algo.restart,
         CoolPDLP.GenericParameters(;
-            algo.generic.show_progress, algo.generic.check_every,
-            algo.generic.record_error_history, time_limit = Inf,
+            show_progress = false, algo.generic.check_every,
+            record_error_history = false, time_limit = Inf,
         ),
         algo.termination,
     )
@@ -262,52 +253,68 @@ end
 """
     placement(x)
 
-Return the devices holding the buffers of the device array `x`, which a compiled program is
-bound to: two arrays of the same shape on different devices (or sharded differently) need
-different executables.
+Return the devices holding the buffers of the device array or number `x`, which a compiled
+program is bound to: two arrays of the same shape on different devices (or sharded differently)
+need different executables.
 """
-placement(x::Reactant.ConcretePJRTArray) = map(Reactant.XLA.device, x.data)
-placement(x::Reactant.ConcreteIFRTArray) = Reactant.XLA.device(x)
+placement(x::Union{Reactant.ConcretePJRTArray, Reactant.ConcretePJRTNumber}) = map(Reactant.XLA.device, x.data)
+placement(x::Union{Reactant.ConcreteIFRTArray, Reactant.ConcreteIFRTNumber}) = Reactant.XLA.device(x)
 
 """
-    collect_shapes!(acc, x, baked=false)
+    collect_baked!(acc, seen, x)
 
-Push onto `acc` what tracing `x` bakes into a compiled program besides types: the size and
-the placement (see [`placement`](@ref)) of every device array, and the plain numbers of the structures traced without number tracking
-(the dimensions of a sparse matrix). The clock is left out, since a launch never reads it.
+Push onto `acc` everything besides types that tracing `x` bakes into a compiled program:
+
+- the size and the [`placement`](@ref) of every device array, and the placement of every device number;
+- which of them are the same object (`seen` numbers them), since Reactant traces such an array
+  only once: a program compiled for `lc === uc` treats every constraint as an equality;
+- the value of every plain number, whether it sits in a structure traced without number tracking
+  or was never converted with `Reactant.to_rarray`;
+- the length and the contents of host arrays, such as the error history.
 """
-function collect_shapes!(acc::Vector{Any}, x, baked::Bool = false)
-    if x isa Union{Reactant.ConcretePJRTArray, Reactant.ConcreteIFRTArray}
-        push!(acc, (size(x), placement(x)))
-    elseif x isa CoolPDLP.HostClock || x isa Array
-        # host-only data, which tracing leaves alone
+function collect_baked!(acc::Vector{Any}, seen::IdDict{Any, Int}, x)
+    if x isa Union{ConcreteArray, ConcreteNumber}
+        push!(acc, (size(x), placement(x), get!(seen, x, length(seen) + 1)))
+    elseif x isa Array{<:Number} && isbitstype(eltype(x))
+        push!(acc, copy(x))
+    elseif x isa Array
+        push!(acc, size(x))
+        for y in x
+            collect_baked!(acc, seen, y)
+        end
     elseif x isa Number
-        baked && push!(acc, x)
+        push!(acc, x)
+    elseif x isa AbstractString || x isa Symbol || x isa Type
+        # labels, which no computation reads
     elseif isstructtype(typeof(x))
-        inner = baked || x isa CoolPDLP.GPUSparseMatrix
         for i in 1:nfields(x)
-            isdefined(x, i) && collect_shapes!(acc, getfield(x, i), inner)
+            isdefined(x, i) && collect_baked!(acc, seen, getfield(x, i))
         end
     end
-    return nothing
+    return acc
 end
 
 """
-    launch_checks!(state, milp, algo, max_passes)
+    compiler_configuration()
 
-Run the compiled `run_checks!` for these arguments, compiling it on first use, and return
-whether the solve has stopped, read from its termination status, which waits for the launch
-to finish.
+Current values of the settings of `Reactant.with_config`, which a compiled program depends on.
 """
-function launch_checks!(state, milp, algo, max_passes::Reactant.ConcreteRNumber{Int32})
-    shapes = Any[]
-    collect_shapes!(shapes, (state, milp, algo))
-    key = (typeof(state), typeof(milp), typeof(algo), algo.generic, shapes)
-    run_cached_launch!(key, state, milp, algo, max_passes) do
-        Reactant.@compile CoolPDLP.run_checks!(state, milp, algo, max_passes)
-    end
-    return CoolPDLP.termination_status(state.stats) != CoolPDLP.MOI.OPTIMIZE_NOT_CALLED
+function compiler_configuration()
+    names = (
+        :DOT_GENERAL_ALGORITHM, :DOT_GENERAL_PRECISION, :CONVOLUTION_PRECISION,
+        :LOWER_PARTIALSORT_TO_APPROX_TOP_K, :FALLBACK_APPROX_TOP_K_LOWERING, :OVERLAY_ZYGOTE_CALLS,
+    )
+    # they are internal to Reactant, so one may be missing from a given version
+    return Any[name => getfield(Reactant, name)[] for name in names if isdefined(Reactant, name)]
 end
+
+"""
+    launch_key(args)
+
+Key in [`LAUNCH_CACHE`](@ref) of a program compiled for `args`: their types, whatever else tracing
+them bakes in (see [`collect_baked!`](@ref)) and the [`compiler_configuration`](@ref).
+"""
+launch_key(args::Tuple) = (typeof(args), collect_baked!(Any[], IdDict{Any, Int}(), args), compiler_configuration())
 
 """
     host_driven_solve!(state, milp, algo)
@@ -316,33 +323,48 @@ Solve with arrays that already live on a Reactant device, enforcing the time lim
 
 Each launch runs a number of termination checks on the device (see
 [`next_checks_per_launch`](@ref)), with no time limit. The host reads from the termination
-status whether they decided to stop, updates the clock in `state.stats`, and either launches
-again or stops with `MOI.TIME_LIMIT`. Nothing about time enters the compiled program, and no
-host callback is needed, so this works on every Reactant backend, including those where
-`@compile solve!` cannot read the clock (AArch64, Metal).
+status whether they decided to stop, which waits for the launch to finish, checks the clock, and
+either launches again or stops with `MOI.TIME_LIMIT`. No host callback is needed, so this works
+on every Reactant backend, including those where `@compile solve!` cannot read the clock (AArch64,
+Metal).
+
+The program is compiled on first use (see [`LAUNCH_CACHE`](@ref)), and that time counts towards the
+time limit: a first solve whose limit is shorter than the compilation stops after one check.
+The options `show_progress` and `record_error_history` are ignored.
 """
 function host_driven_solve!(state, milp, algo)
-    launch_algo = without_time_limit(algo)
-    (; time_limit) = algo.generic
+    launch_algo = launch_parameters(algo)
     stats = state.stats
     checks = CHECKS_PER_LAUNCH[] > 0 ? CHECKS_PER_LAUNCH[] : 1
-    while true
-        max_passes = Reactant.ConcreteRNumber(Int32(checks))
-        launch_start = time()
-        must_terminate = launch_checks!(state, milp, launch_algo, max_passes)
-        now = time()
-        stats.time_elapsed = now - stats.starting_time
-        must_terminate && break
-        if stats.time_elapsed >= time_limit
-            code = CoolPDLP.status_code(CoolPDLP.MOI.TIME_LIMIT)
-            stats.termination_status_code = Reactant.ConcreteRNumber(code)
-            break
-        end
-        checks = next_checks_per_launch(
-            checks, now - launch_start, Float64(time_limit - stats.time_elapsed)
-        )
+    max_passes = device_number(stats.kkt_passes, Int32(checks))
+    launch = cached_launch!(launch_key((state, milp, launch_algo, max_passes))) do
+        Reactant.@compile CoolPDLP.run_checks!(state, milp, launch_algo, max_passes)
     end
+    run_launches!(launch, state, milp, launch_algo, checks, Float64(algo.generic.time_limit))
     return state
+end
+
+# a function barrier, since the cache holds programs of many types
+function run_launches!(launch, state, milp, launch_algo, checks::Int, time_limit::Float64)
+    stats = state.stats
+    starting_time = stats.starting_time
+    while true
+        launch_start = CoolPDLP.current_time()
+        launch(state, milp, launch_algo, device_number(stats.kkt_passes, Int32(checks)))
+        must_terminate = CoolPDLP.termination_status(stats) != CoolPDLP.MOI.OPTIMIZE_NOT_CALLED
+        now = CoolPDLP.current_time()
+        time_elapsed = now - starting_time
+        if must_terminate || time_elapsed >= time_limit
+            stats.time_elapsed = time_elapsed
+            if !must_terminate
+                code = CoolPDLP.status_code(CoolPDLP.MOI.TIME_LIMIT)
+                stats.termination_status_code = CoolPDLP.number_like(stats.termination_status_code, code)
+            end
+            return nothing
+        end
+        checks = next_checks_per_launch(checks, now - launch_start, time_limit - time_elapsed)
+    end
+    return nothing
 end
 
 # Strictly more specific than the solvers' own `solve!`, and only for arrays outside of a
@@ -394,10 +416,10 @@ end
 
 Decide on the host whether a compiled solve has reached its time limit.
 
-Times are `Float64`, which some accelerators (Metal, TPU) cannot hold, so none of them enters
-the compiled program: the starting time, the elapsed time and the limit stay on the host, and a
-`Reactant.Ops.julia_callback` returns a single `UInt8` flag at each termination check. With an
-infinite limit, no callback is emitted at all.
+Inside the compiled program, times are integers, in nanoseconds, since some accelerators (Metal,
+TPU) cannot hold a `Float64`: a `Reactant.Ops.julia_callback` takes the starting time and returns
+the elapsed time at each termination check. With an infinite limit, no callback is emitted at all,
+and the elapsed time is not updated.
 
 `has_side_effect = true` marks that call impure, so the compiler may not hoist it out of the
 loop, share it across iterations or drop it, each of which would freeze the clock.

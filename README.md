@@ -78,9 +78,10 @@ A whole solve can be compiled with [`Reactant.jl`](https://github.com/EnzymeAD/R
 
 - With the custom sparse formats (`GPUSparseMatrixCOO`, `GPUSparseMatrixCSR`, `GPUSparseMatrixELL`), `CUDA.jl` must be loaded on every Reactant backend, CPU included, because Reactant compiles their kernels through it.
 - Some parameters are compile-time constants, because they shape the compiled program itself: `check_every`, `record_error_history`, `show_progress` and `time_limit`, as well as the conversion parameters (types and backend). Their values are baked into the compiled `solve!`. **Calling it with an algorithm where they differ raises no error and does not recompile: the values from compilation time are silently used.** To change them, compile `solve!` again. The other parameters, like `termination_reltol` and `max_kkt_passes`, are traced, so they can change without recompiling.
-- Calling `solve!` without `@compile` on such converted arguments runs a host-driven solve: it launches compiled chunks of termination checks, sized adaptively, and enforces `time_limit` and measures `time_elapsed` on the host, on every platform and backend.
-- Inside a solve compiled with `@compile`, a finite time limit needs a host callback, which returns a single flag. On AArch64 (e.g. Apple Silicon), 32-bit ARM and PPC64 machines, and on backends other than CPU and CUDA, Julia or Reactant cannot run it, so `time_limit` is not enforced there (a warning says so). With `time_limit = Inf`, no callback is emitted.
-- Times stay on the host, so no `Float64` enters the compiled program of a `Float32` solve. A compiled `solve!` reads the clock of the state it is called with, not of the one it was compiled with.
+- Calling `solve!` without `@compile` on such converted arguments runs a host-driven solve: it launches compiled chunks of termination checks, sized adaptively, and enforces `time_limit` and measures `time_elapsed` on the host, on every platform and backend. The first solve compiles these launches, and that time counts towards `time_limit`. Later solves reuse them if nothing they were compiled for has changed. `show_progress` and `record_error_history` are ignored.
+- Inside a solve compiled with `@compile`, a finite time limit needs a host callback, which reads the clock. On AArch64 (e.g. Apple Silicon), 32-bit ARM and PPC64 machines, and on backends other than CPU and CUDA, Julia or Reactant cannot run it, so `time_limit` is not enforced there (a warning says so). With `time_limit = Inf`, no callback is emitted.
+- With `time_limit = Inf`, a solve compiled with `@compile` never reads the clock, so `time_elapsed` keeps its initial value.
+- Times are stored as integers, so no `Float64` enters the compiled program of a `Float32` solve.
 
 ## References
 

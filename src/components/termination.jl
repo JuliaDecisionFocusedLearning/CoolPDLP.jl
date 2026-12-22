@@ -9,83 +9,37 @@ host callback behind [`check_time_limit!`](@ref) instead.
 current_time() = time()
 
 """
-    HostClock
+    to_nanoseconds(seconds)
 
-Wall-clock bookkeeping of a solve, kept on the host.
-
-It is a separate object so that Reactant can leave it out of a compiled program (see the
-Reactant extension): the times are `Float64`, which some accelerators cannot hold, and they are
-only ever read and written by host code.
-
-# Fields
-
-$(TYPEDFIELDS)
+Convert a time in seconds to an integer number of nanoseconds, the unit in which
+[`ConvergenceStats`](@ref) stores times. A time too long for an `Int64` (292 years), in particular
+an infinite one, becomes `typemax(Int64)`.
 """
-mutable struct HostClock
-    "time at which the algorithm started, in seconds"
-    starting_time::Float64
-    "time elapsed since the algorithm started, in seconds"
-    time_elapsed::Float64
+function to_nanoseconds(seconds::Number)
+    ns = 1.0e9 * Float64(seconds)
+    return ns < Float64(typemax(Int64)) ? round(Int64, ns) : typemax(Int64)
 end
 
 """
-    CLOCK_REGISTRY
+    to_seconds(nanoseconds)
 
-Every live [`HostClock`](@ref), by the id that [`register_clock!`](@ref) gave it, held weakly.
-
-A compiled program cannot hold a host object, so a Reactant-compiled solve reaches the clock of
-the state it runs on through its id, a traced number of [`ConvergenceStats`](@ref): a program
-compiled on one state then updates the clock of whichever state it is called with.
+Inverse of [`to_nanoseconds`](@ref). Only call this outside a compilation context.
 """
-const CLOCK_REGISTRY = Dict{UInt32, WeakRef}()
-const CLOCK_REGISTRY_LOCK = ReentrantLock()
-const LAST_CLOCK_ID = Ref{UInt32}(0)
-
-"""
-    register_clock!(clock)
-
-Give `clock` a new id in [`CLOCK_REGISTRY`](@ref) and return it. Entries of clocks which have
-been garbage collected are swept every 256 registrations.
-"""
-function register_clock!(clock::HostClock)
-    return @lock CLOCK_REGISTRY_LOCK begin
-        id = LAST_CLOCK_ID[] += one(UInt32)
-        if iszero(id % UInt32(256))
-            filter!(entry -> entry.second.value !== nothing, CLOCK_REGISTRY)
-        end
-        CLOCK_REGISTRY[id] = WeakRef(clock)
-        id
-    end
-end
-
-"""
-    update_registered_clock!(id, time_limit)
-
-Update the elapsed time of the clock registered as `id`, and return whether it has reached
-`time_limit`. A clock which is no longer registered never reaches it.
-"""
-function update_registered_clock!(id::Integer, time_limit::Float64)
-    ref = @lock CLOCK_REGISTRY_LOCK get(CLOCK_REGISTRY, UInt32(id), nothing)
-    clock = ref === nothing ? nothing : ref.value
-    clock isa HostClock || return false
-    clock.time_elapsed = current_time() - clock.starting_time
-    return clock.time_elapsed >= time_limit
-end
+to_seconds(nanoseconds::Number) = Int64(nanoseconds) / 1.0e9
 
 """
     check_time_limit!(stats, time_limit)
 
-Update the elapsed time in `stats` and return whether it has reached `time_limit`, which lives
-in [`GenericParameters`](@ref).
+Update the elapsed time in `stats` and return whether it has reached `time_limit` (in seconds),
+which lives in [`GenericParameters`](@ref).
 
-The Reactant extension overlays this, so that inside a compiled solve the comparison happens on
-the host, and only its `Bool` result enters the compiled program. With an infinite `time_limit`,
-the compiled program does not read the clock at all.
+The Reactant extension overlays this, so that inside a compiled solve the clock is read by a host
+callback. With an infinite `time_limit`, the compiled program does not read the clock at all, and
+the elapsed time keeps its initial value.
 """
 function check_time_limit!(stats, time_limit::Number)
-    clock = stats.clock
-    clock.time_elapsed = current_time() - clock.starting_time
-    return clock.time_elapsed >= time_limit
+    stats.time_elapsed_ns = to_nanoseconds(current_time()) - stats.starting_time_ns
+    return stats.time_elapsed_ns >= to_nanoseconds(time_limit)
 end
 
 """
@@ -111,20 +65,21 @@ end
 """
     ConvergenceStats
 
-The properties `starting_time` and `time_elapsed` are forwarded to the [`HostClock`](@ref) in
-`clock`.
+Times are stored as integers, in nanoseconds: Reactant traces them like the other numbers, and
+some accelerators (Metal, TPU) cannot hold a `Float64`. The properties `starting_time` and
+`time_elapsed` give them in seconds.
 
 # Fields
 
 $(TYPEDFIELDS)
 """
-mutable struct ConvergenceStats{T <: BatchedNumber, K <: Number, I <: Number, S <: Number}
+mutable struct ConvergenceStats{T <: BatchedNumber, N <: Number, I <: Number, S <: Number}
     "current KKT error"
     err::KKTErrors{T}
-    "host-side starting time and elapsed time, left out of a Reactant-compiled program"
-    clock::HostClock
-    "id of `clock` in [`CLOCK_REGISTRY`](@ref), traced under Reactant so that a compiled solve reads the clock of the state it is called with"
-    clock_id::K
+    "time at which the algorithm started, in nanoseconds"
+    starting_time_ns::N
+    "time elapsed since the algorithm started, in nanoseconds"
+    time_elapsed_ns::N
     "number of multiplications by both the KKT matrix and its transpose"
     kkt_passes::I
     "integer code of the termination status (should be that of `MOI.OPTIMIZE_NOT_CALLED` until the algorithm actually terminates), read with [`termination_status`](@ref)"
@@ -141,37 +96,45 @@ function ConvergenceStats(
         termination_status_code::S = status_code(MOI.OPTIMIZE_NOT_CALLED),
         error_history = [(kkt_passes, copy(err))]
     ) where {T, I, S}
-    clock = HostClock(starting_time, time_elapsed)
-    clock_id = register_clock!(clock)
-    return ConvergenceStats{T, UInt32, I, S}(
+    return ConvergenceStats(
         err,
-        clock,
-        clock_id,
+        to_nanoseconds(starting_time),
+        to_nanoseconds(time_elapsed),
         kkt_passes,
         termination_status_code,
         error_history
     )
 end
 
-const CLOCK_PROPERTIES = (:starting_time, :time_elapsed)
+"""
+    number_like(old, x)
+
+Convert `x` to the type of `old`, which it is about to replace. The Reactant extension also puts it
+on the device of `old`.
+"""
+number_like(old::Number, x::Number) = convert(typeof(old), x)
 
 function Base.getproperty(stats::ConvergenceStats, name::Symbol)
-    if name in CLOCK_PROPERTIES
-        return getfield(getfield(stats, :clock), name)
+    if name === :starting_time
+        return to_seconds(getfield(stats, :starting_time_ns))
+    elseif name === :time_elapsed
+        return to_seconds(getfield(stats, :time_elapsed_ns))
     else
         return getfield(stats, name)
     end
 end
 
 function Base.setproperty!(stats::ConvergenceStats, name::Symbol, x)
-    if name in CLOCK_PROPERTIES
-        return setproperty!(getfield(stats, :clock), name, x)
+    if name === :starting_time
+        return setfield!(stats, :starting_time_ns, number_like(stats.starting_time_ns, to_nanoseconds(x)))
+    elseif name === :time_elapsed
+        return setfield!(stats, :time_elapsed_ns, number_like(stats.time_elapsed_ns, to_nanoseconds(x)))
     else
         return setfield!(stats, name, convert(fieldtype(typeof(stats), name), x))
     end
 end
 
-Base.propertynames(::ConvergenceStats) = (fieldnames(ConvergenceStats)..., CLOCK_PROPERTIES...)
+Base.propertynames(::ConvergenceStats) = (fieldnames(ConvergenceStats)..., :starting_time, :time_elapsed)
 
 """
     status_code(status)
@@ -199,12 +162,12 @@ end
 
 function instance(stats::ConvergenceStats, i::Int)
     return ConvergenceStats(
-        instance(stats.err, i);
-        starting_time = stats.starting_time,
-        time_elapsed = stats.time_elapsed,
-        kkt_passes = stats.kkt_passes,
-        termination_status_code = stats.termination_status_code,
-        error_history = [(passes, instance(err, i)) for (passes, err) in stats.error_history],
+        instance(stats.err, i),
+        stats.starting_time_ns,
+        stats.time_elapsed_ns,
+        stats.kkt_passes,
+        stats.termination_status_code,
+        [(passes, instance(err, i)) for (passes, err) in stats.error_history],
     )
 end
 
@@ -225,7 +188,7 @@ end
 Decide how the algorithm terminates, using `dest` as scratch space for the relative errors.
 
 Whether the time limit is reached comes from [`check_time_limit!`](@ref), since the limit lives
-in [`GenericParameters`](@ref) and, inside a compiled solve, is checked on the host.
+in [`GenericParameters`](@ref) and, inside a compiled solve, the clock is read on the host.
 
 Set `stats.termination_status_code` and return whether the algorithm should stop.
 

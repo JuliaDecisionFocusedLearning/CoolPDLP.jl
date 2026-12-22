@@ -439,10 +439,8 @@ else
         state_r.stats.starting_time = time()
         compiled_solve!(state_r, milp_r, algo_r)
 
-        # the run is asynchronous, and the elapsed time lives on the host, where the callback
-        # writes it: wait for a device value of the run before reading it
-        passes = unwrap(state_r.stats.kkt_passes)
         elapsed = state_r.stats.time_elapsed
+        passes = unwrap(state_r.stats.kkt_passes)
 
         @testset "The clock advances inside the compiled loop" begin
             # without the host callback, `time()` is folded to its trace-time value and the elapsed
@@ -457,11 +455,9 @@ else
         end
 
         @testset "A solve compiled on one state reads the clock of the state it runs on" begin
-            # the clock is not captured while tracing: the callback looks it up by the traced
-            # `clock_id` of the state it is called with
+            # the starting time is not captured while tracing: the callback gets it as an argument
             milp_b, sol_b = preprocess(milp0, sol0, algo)
             state_b = to_rarray(initialize(milp_b, sol_b, algo; starting_time = time()); track_numbers = true)
-            @test state_b.stats.clock !== state_r.stats.clock
             elapsed_a = state_r.stats.time_elapsed
             state_b.stats.starting_time = time()
             compiled_solve!(state_b, milp_r, algo_r)
@@ -551,7 +547,7 @@ end
     state_r = to_rarray(initialize(milp, sol, algo; starting_time = time()); track_numbers = true)
     milp_r = to_rarray(milp; track_numbers = true)
     algo_r = to_rarray(algo; track_numbers = true)
-    launch_algo = REACTANT_EXT.without_time_limit(algo_r)
+    launch_algo = REACTANT_EXT.launch_parameters(algo_r)
     max_passes = Reactant.ConcreteRNumber(Int32(5))
     hlo_launch = string(@code_hlo CoolPDLP.run_checks!(state_r, milp_r, launch_algo, max_passes))
     hlo_solve = string(@code_hlo solve!(state_r, milp_r, algo_r))
@@ -603,67 +599,118 @@ end
 
 @testset "The launch cache is bounded" begin
     old = REACTANT_EXT.LAUNCH_CACHE_LIMIT[]
+    saved = copy(REACTANT_EXT.LAUNCH_CACHE), copy(REACTANT_EXT.LAUNCH_CACHE_ORDER)
     try
         REACTANT_EXT.LAUNCH_CACHE_LIMIT[] = 2
         compiled = Int[]
-        ran = Int[]
-        run(k) = REACTANT_EXT.run_cached_launch!((:test, k), k) do
-            push!(compiled, k)
-            j -> push!(ran, j)
-        end
-        run(1)
-        run(2)
-        run(1)  # hit, now most recent
-        run(3)  # evicts 2
+        get(k) = REACTANT_EXT.cached_launch!(() -> (push!(compiled, k); 10k), (:test, k))
+        @test get(1) == 10
+        @test get(2) == 20
+        @test get(1) == 10  # hit, now most recent
+        @test get(3) == 30  # evicts 2
         @test compiled == [1, 2, 3]
-        @test ran == [1, 2, 1, 3]
         @test haskey(REACTANT_EXT.LAUNCH_CACHE, (:test, 1)) && !haskey(REACTANT_EXT.LAUNCH_CACHE, (:test, 2))
         @test length(REACTANT_EXT.LAUNCH_CACHE) <= 2
     finally
         REACTANT_EXT.LAUNCH_CACHE_LIMIT[] = old
-        for k in 1:3
-            delete!(REACTANT_EXT.LAUNCH_CACHE, (:test, k))
-            filter!(!=((:test, k)), REACTANT_EXT.LAUNCH_CACHE_ORDER)
-        end
+        merge!(empty!(REACTANT_EXT.LAUNCH_CACHE), saved[1])
+        append!(empty!(REACTANT_EXT.LAUNCH_CACHE_ORDER), saved[2])
     end
 end
 
-# the callback itself, which only runs inside a compiled solve on some platforms: it finds the
-# clock by id, so it updates the clock of whichever state the compiled program is called with
-@testset "The time limit callback reads the clock by id" begin
-    check = REACTANT_EXT.TimeLimitCheck(0.5)
-    err() = KKTErrors(; primal = 0.0, primal_scale = 1.0, dual = 0.0, dual_scale = 1.0, gap = 0.0, gap_scale = 1.0)
-    stats_a = CoolPDLP.ConvergenceStats(err(); starting_time = time())
-    stats_b = CoolPDLP.ConvergenceStats(err(); starting_time = time() - 10)
-    @test stats_a.clock_id != stats_b.clock_id
-    out = zeros(UInt8, 1)
-    check(out, stats_b.clock_id)
-    @test out == [0x01]
-    @test stats_b.time_elapsed >= 10
-    @test stats_a.time_elapsed == 0.0
-    check(out, stats_a.clock_id)
-    @test out == [0x00]
-    @test 0 <= stats_a.time_elapsed < 0.5
-    # an unknown id never reaches the limit
-    check(out, typemax(UInt32))
-    @test out == [0x00]
+"State, problem and algorithm of a small solve, converted for Reactant."
+function reactant_arguments(algo; algo_r = to_rarray(algo; track_numbers = true))
+    milp, sol = preprocess(milp0, sol0, algo)
+    state = initialize(milp, sol, algo; starting_time = time())
+    return to_rarray(state; track_numbers = true), to_rarray(milp; track_numbers = true), algo_r
+end
+
+small_algo(; kwargs...) = PDLP(
+    Float64, Int64, Matrix;
+    backend = nothing, max_kkt_passes = 3000, check_every = 50, kwargs...
+)
+
+@testset "Launch cache key" begin
+    key = REACTANT_EXT.launch_key
+    x, y = to_rarray(ones(3)), to_rarray(zeros(3))
+    dev = Reactant.XLA.device(x)
+    @test REACTANT_EXT.placement(x) in ((dev,), dev)
+    # the same shapes on the same device give the same key, so the cache is hit
+    @test isequal(key(((; x, y),)), key(((; x = y, y = x),)))
+    @test !isequal(key(((; x, y),)), key(((; x = to_rarray(ones(4)), y),)))
+    # an array used twice is traced once
+    @test !isequal(key(((; x, y),)), key(((; x, y = x),)))
+    # so are plain numbers baked in, unlike traced ones
+    @test !isequal(key((small_algo(),)), key((small_algo(; termination_reltol = 1.0e-8),)))
+    traced(; kwargs...) = to_rarray(small_algo(; kwargs...); track_numbers = true)
+    @test isequal(key((traced(),)), key((traced(; termination_reltol = 1.0e-8),)))
+    # the error history is traced entry by entry
+    @test !isequal(key(([(x, 1)],)), key(([(x, 1), (y, 1)],)))
+    # and the configuration of the compiler changes the program
+    key_high = Reactant.with_config(; dot_general_precision = Reactant.PrecisionConfig.HIGHEST) do
+        key((x,))
+    end
+    @test !isequal(key((x,)), key_high)
+end
+
+@testset "Host-driven solves with different plain tolerances" begin
+    # an algorithm that was not converted has its parameters baked into the compiled launch
+    passes = map((1.0e-1, 1.0e-4)) do termination_reltol
+        algo = small_algo(; termination_reltol)
+        milp, sol = preprocess(milp0, sol0, algo)
+        state = initialize(milp, sol, algo; starting_time = time())
+        solve!(state, milp, algo)
+        state_r, milp_r, _ = reactant_arguments(algo)
+        solve!(state_r, milp_r, algo)
+        @test unwrap(state_r.stats.kkt_passes) == state.stats.kkt_passes
+        @test termination_status(state_r.stats) == termination_status(state.stats)
+        state.stats.kkt_passes
+    end
+    @test passes[1] < passes[2]
+end
+
+@testset "Every converted state has its own clock" begin
+    algo = small_algo(; max_kkt_passes = 100)
+    milp, sol = preprocess(milp0, sol0, algo)
+    state = initialize(milp, sol, algo; starting_time = 100.0)
+    @test state.stats.starting_time == 100.0
+    a, b = to_rarray(state; track_numbers = true), to_rarray(state; track_numbers = true)
+    a.stats.starting_time = 5.0
+    a.stats.time_elapsed = 2.5
+    @test a.stats.starting_time == 5.0
+    @test a.stats.time_elapsed == 2.5
+    @test b.stats.starting_time == state.stats.starting_time == 100.0
+    @test b.stats.time_elapsed == state.stats.time_elapsed == 0.0
+    c = deepcopy(a)
+    c.stats.starting_time = 6.0
+    @test a.stats.starting_time == 5.0
+end
+
+@testset "The state returned by a compiled solve has the times of the solve" begin
+    algo = small_algo(; max_kkt_passes = 100)
+    state_r, milp_r, algo_r = reactant_arguments(algo)
+    compiled_solve! = @compile solve!(state_r, milp_r, algo_r)
+    state_r.stats.starting_time = 222.0
+    state_r.stats.time_elapsed = 7.0
+    out = compiled_solve!(state_r, milp_r, algo_r)
+    @test unwrap(out.stats.kkt_passes) == 100
+    @test out.stats.starting_time == 222.0
+    # an infinite time limit does not read the clock
+    @test out.stats.time_elapsed == 7.0
+end
+
+# the callback itself, which only runs inside a compiled solve on some platforms
+@testset "The time limit callback writes the elapsed time" begin
+    out = zeros(Int64, 1)
+    start = CoolPDLP.to_nanoseconds(time() - 10)
+    for input in (start, fill(start))
+        REACTANT_EXT.write_time_elapsed!(out, input)
+        @test 10 <= CoolPDLP.to_seconds(only(out)) < 20
+    end
 end
 
 if REACTANT_BACKEND != "cpu"
     @testset verbose = true "GPU" begin
         include("gpu.jl")
     end
-end
-
-@testset "The launch cache key includes the device of each array" begin
-    x = Reactant.to_rarray(ones(3))
-    acc = Any[]
-    REACTANT_EXT.collect_shapes!(acc, (; x))
-    dev = Reactant.XLA.device(x)
-    @test acc == Any[((3,), REACTANT_EXT.placement(x))]
-    @test REACTANT_EXT.placement(x) in ((dev,), dev)
-    # the same shape on the same device gives the same key, so the cache is still hit
-    acc2 = Any[]
-    REACTANT_EXT.collect_shapes!(acc2, (; x = Reactant.to_rarray(zeros(3))))
-    @test isequal(acc, acc2)
 end
