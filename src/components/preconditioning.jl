@@ -307,8 +307,8 @@ struct NoRescaling <: AbstractRescaling end
     BoundObjectiveRescaling()
 
 Multiply the preconditioned bounds by `β = 1 / (1 + ‖b‖₂)` and the objective by
-`γ = 1 / (1 + ‖c‖₂)`, see [`bound_objective_factors`](@ref). It is off by default here, but on
-by default in cuPDLPx, cuOpt and HPR-LP.
+`γ = 1 / (1 + ‖c‖₂)`, see [`bound_objective_factors`](@ref). It is off by default, except in
+[`HPDLP`](@ref) and [`HPRLP`](@ref), while cuPDLPx, cuOpt and HPR-LP turn it on by default.
 """
 struct BoundObjectiveRescaling <: AbstractRescaling end
 
