@@ -361,9 +361,9 @@ The method is that of [Chen, Sun, Yuan, Zhang & Zhao (2025)](https://doi.org/10.
 
 | | paper | `HPRLP()` |
 |---|---|---|
-| $\lambda$ | power method | 1.01 × power method, grown on the fly when $\|\Delta\|_M^2 < 0$ (never for a frozen instance) |
+| $\lambda$ | power method | 1.01 × power method (relative tolerance, absolute in the released code), grown on the fly when $\|\Delta\|_M^2 < 0$ (never for a frozen instance) |
 | $\sigma_0$ | 1 | $\|b\|/\|c\|$ of the scaled problem |
-| $\sigma$ update | $\|\Delta x\|/(\|\Delta y\|\sqrt\lambda)$ | blended in log space with the $\sigma$ of the best residual, plus a correction near $10^{-9}$ |
+| $\sigma$ update | $\|\Delta x\|/(\|\Delta y\|\sqrt\lambda)$ | blended in log space with the $\sigma$ of the best residual, plus a correction near $10^{-9}$; reset to 1 when $\|\Delta x\|$ or $\|\Delta y\|$ leaves $(10^{-16}, 10^{12})$, as in the paper, but not when the ratio of the relative dual and primal errors leaves $(10^{-8}, 10^8)$, as in the released code |
 | first check | rule-based | always restarts |
 | preconditioning | Ruiz 10 + Pock-Chambolle ($\alpha = 1$) + $b, c$ scaling | Curtis–Reid 20 first, as in the released code, then the same, with `BoundObjectiveRescaling()` for the $b, c$ scaling |
 | termination | every 150 steps | same |
