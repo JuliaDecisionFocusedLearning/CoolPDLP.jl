@@ -1,9 +1,9 @@
 """
     set_eltype(T, milp)
 
-Change the element type of floating-point containers inside `milp` to `T`.
+Change the element type of numerical containers inside `milp` to `T`.
 """
-set_eltype(::Type{T}, A::AbstractArray{<:AbstractFloat}) where {T} = map(T, A)
+set_eltype(::Type{T}, A::AbstractArray{<:Number}) where {T} = map(T, A)
 
 function set_eltype(::Type{T}, sol::PrimalDualSolution) where {T}
     return PrimalDualSolution(set_eltype(T, sol.x), set_eltype(T, sol.y))
@@ -39,7 +39,8 @@ end
 
 Change the element type of the matrices `A` and `At` inside `milp` to `Tm`, leaving the
 vectors alone. Throw an `ArgumentError` if rounding makes a finite stored entry infinite
-(e.g. above `floatmax(Float16)`).
+(e.g. above `floatmax(Float16)`). Entries that underflow become zero, and are dropped from a
+sparse matrix.
 """
 function set_matrix_eltype(::Type{Tm}, milp::MILP) where {Tm}
     (;
@@ -47,7 +48,8 @@ function set_matrix_eltype(::Type{Tm}, milp::MILP) where {Tm}
         int_var, var_names, con_names, dataset, name, path,
     ) = milp
     A_Tm = set_eltype(Tm, A)
-    if any(((a, a_Tm),) -> isfinite(a) && !isfinite(a_Tm), zip(stored_values(A), stored_values(A_Tm)))
+    # not compared entry by entry, since those that underflow are no longer stored
+    if count(!isfinite, stored_values(A_Tm)) > count(!isfinite, stored_values(A))
         throw(ArgumentError("Rounding the constraint matrix to $Tm overflows some of its entries"))
     end
     return MILP(;
@@ -57,6 +59,16 @@ function set_matrix_eltype(::Type{Tm}, milp::MILP) where {Tm}
         lc, uc, D1, D2,
         int_var, var_names, con_names, dataset, name, path
     )
+end
+
+"""
+    widen_matrices(milp)
+
+Return `milp` with the matrices `A` and `At` in the element type of the vectors, or `milp` itself
+if they already have it.
+"""
+function widen_matrices(milp::MILP{T}) where {T}
+    return eltype(milp.A) === T ? milp : set_matrix_eltype(T, milp)
 end
 
 stored_values(A::AbstractSparseMatrix) = nonzeros(A)

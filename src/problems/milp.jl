@@ -109,8 +109,8 @@ struct MILP{
         # batching mixes container types (a shared bound is a vector next to a batched
         # matrix), so only the element type and the backend can be required to match
         # the matrices may be stored in another element type than the vectors (e.g. a lower
-        # precision, or a constant matrix next to `ForwardDiff.Dual` vectors), as long as
-        # their products promote to the vectors' type, but must agree with each other
+        # precision), as long as their products promote to the vectors' type, but must agree
+        # with each other
         numbers = (c, lv, uv, lc, uc, D1, D2)
         matrices = (A, At)
         # `eltype` of the values rather than of their types: a matrix-free operator may only

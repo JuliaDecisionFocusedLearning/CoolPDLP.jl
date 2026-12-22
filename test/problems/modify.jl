@@ -2,6 +2,7 @@ using Adapt
 using CoolPDLP
 using JLArrays
 using KernelAbstractions: CPU, get_backend
+using SparseArrays: nnz, sparse
 using Test
 
 milp, sol = CoolPDLP.random_milp_and_sol(10, 20, 0.4)
@@ -47,6 +48,9 @@ end
     A.nzval[1] = Inf
     milp_inf = MILP(; milp.c, milp.lv, milp.uv, A, milp.lc, milp.uc)
     @test CoolPDLP.set_matrix_eltype(Float16, milp_inf).A isa SparseMatrixCSC{Float16, Int}
+    # even after one which underflows, and is dropped from the matrix
+    milp_tiny = MILP(; c = ones(3), lv = zeros(3), uv = ones(3), A = sparse([1.0e-30 Inf 1.0]), lc = [0.0], uc = [1.0])
+    @test nnz(CoolPDLP.set_matrix_eltype(Float16, milp_tiny).A) == 2
 end
 
 @testset "Relax" begin

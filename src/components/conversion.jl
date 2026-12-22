@@ -7,7 +7,7 @@
 - `Ti`: integer type to convert indices to
 - `M`: matrix constructor to use on the constraints
 - `B`: backend type
-- `Tm`: element type to store the matrices `A` and `Aᵀ` in (`T` to keep the vectors' one), or `Nothing` to leave it
+- `Tm`: element type to store the matrices `A` and `Aᵀ` in (`T` or `Nothing` for that of the vectors)
 
 # Fields
 

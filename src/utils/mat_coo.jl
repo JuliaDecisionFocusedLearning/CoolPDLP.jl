@@ -70,7 +70,7 @@ end
     ) where {T, Ti}
     k = @index(Global, Linear)
     i, j, v = A_rowval[k], A_colval[k], A_nzval[k]
-    Atomix.@atomic c[i] += α * v * b[j]
+    Atomix.@atomic c[i] += α * (v * b[j])
 end
 
 function sparse_mul!(
@@ -106,7 +106,7 @@ end
     ) where {T, Ti}
     k, batch_idx = @index(Global, NTuple)
     i, j, v = A_rowval[k], A_colval[k], A_nzval[k]
-    Atomix.@atomic c[i, batch_idx] += α * v * b[j, batch_idx]
+    Atomix.@atomic c[i, batch_idx] += α * (v * b[j, batch_idx])
 end
 
 function sparse_mul!(
