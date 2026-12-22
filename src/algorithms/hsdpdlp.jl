@@ -537,7 +537,7 @@ function halpern_combine!!(
         ::Bool,
     )
     return batched_apply!!(z, w, z, Tz, z0) do w, z, Tz, z0
-        w * (γ * (2Tz - z) + (1 - γ) * z) + (1 - w) * z0
+        w * ((1 + γ) * Tz - γ * z) + (1 - w) * z0
     end
 end
 function halpern_combine!!(
@@ -545,7 +545,7 @@ function halpern_combine!!(
         active::AbstractVector,
     )
     return masked_apply!!(z, active, w, z, Tz, z0) do w, z, Tz, z0
-        w * (γ * (2Tz - z) + (1 - γ) * z) + (1 - w) * z0
+        w * ((1 + γ) * Tz - γ * z) + (1 - w) * z0
     end
 end
 
