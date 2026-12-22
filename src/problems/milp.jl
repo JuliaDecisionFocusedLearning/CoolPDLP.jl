@@ -124,6 +124,11 @@ struct MILP{
         common_backend(numbers...)
         bound_scale = convert_scale(T, bound_scale)
         obj_scale = convert_scale(T, obj_scale)
+        for scale in (bound_scale, obj_scale)
+            if scale isa AbstractVector && length(scale) != maximum(batch_sizes(c, lv, uv, lc, uc))
+                throw(DimensionMismatch("There must be one scaling factor per instance"))
+            end
+        end
 
         if isempty(name) && !isempty(path)
             name = splitext(splitpath(path)[end])[1]

@@ -44,8 +44,14 @@ end
     objective_value(x, milp)
 
 Compute the value of the objective of `milp` at solution vector `x`, constant included.
+
+If `milp` was preconditioned, `x` must be in its scaled space, and the value is that of the original
+problem.
 """
-objective_value(x, milp::MILP) = coldot(x, milp.c) .+ milp.c0
+function objective_value(x, milp::MILP)
+    # the diagonal scalings cancel out in `cᵀx`, the bound and objective rescaling does not
+    return coldot(x, milp.c) ./ (milp.bound_scale .* milp.obj_scale) .+ milp.c0
+end
 
 """
     PrimalDualSolution
