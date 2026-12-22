@@ -22,6 +22,7 @@ prepstate(milp, algo) = initialize(
             PDLP(time_limit = 1.0, record_error_history = false)
             HPDLP(time_limit = 1.0, record_error_history = false)
             HPRLP(time_limit = 1.0, record_error_history = false)
+            HSDPDLP(time_limit = 1.0, record_error_history = false)
         ]
         solve!(prepstate(milp, algo), milp, algo)
         result = @b prepstate(milp, algo) solve!(_, milp, algo) seconds = 5

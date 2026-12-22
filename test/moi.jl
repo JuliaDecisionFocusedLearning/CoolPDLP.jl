@@ -9,7 +9,7 @@ using Random: Xoshiro
 # takes most of that budget (see issue #176): only run the linear tests there
 PKGEVAL = get(ENV, "PKGEVAL", "false") == "true"
 
-MULTIPLIER_ALGORITHMS = (CoolPDLP.PDHG, CoolPDLP.PDLP, CoolPDLP.HPDLP, CoolPDLP.HPRLP)
+MULTIPLIER_ALGORITHMS = (CoolPDLP.PDHG, CoolPDLP.PDLP, CoolPDLP.HPDLP, CoolPDLP.HPRLP, CoolPDLP.HSDPDLP)
 
 @testset "MOI Test Suite" begin
     model = MOI.Bridges.full_bridge_optimizer(

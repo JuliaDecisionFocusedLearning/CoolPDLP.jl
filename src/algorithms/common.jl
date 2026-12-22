@@ -432,7 +432,7 @@ function termination_check!(
     update_time_elapsed!(stats, algo.generic.time_limit)
     kkt_errors!(stats.err, scratch, sol, milp, termination_rule(state, algo)...)
     stats.extra_products += 2
-    refine_kkt_errors!(state, milp, algo.generic.termination_norm)
+    refine_kkt_errors!(state, milp, algo)
     # dispatches to a no-op when the detection is disabled (`infeasibility_tol === nothing`): that
     # is a type-level choice, so it costs nothing and is resolved at trace time under Reactant
     infeasibility_check!(
@@ -444,12 +444,12 @@ function termination_check!(
 end
 
 """
-    refine_kkt_errors!(state, milp, norm)
+    refine_kkt_errors!(state, milp, algo)
 
 Improve the KKT errors just computed by `termination_check!` with an algorithm-specific
 candidate. Does nothing by default.
 """
-refine_kkt_errors!(::AbstractState, ::MILP, ::TerminationNorm) = nothing
+refine_kkt_errors!(::AbstractState, ::MILP, ::Algorithm) = nothing
 
 """
     record_error_history!(stats, record)

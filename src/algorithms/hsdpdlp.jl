@@ -288,7 +288,7 @@ $(TYPEDFIELDS)
         CS <: ConvergenceStats,
         IW <: InfeasibilityWorkspace,
         E <: KKTErrors,
-    } <: AbstractState{T, V}
+    } <: AbstractHalpernState{T, V}
     "recovered solution `(x, y) / τ` of the PDHG point `T(z)` at the last check, which is the reported solution"
     sol::PrimalDualSolution{T, V}
     "PDHG point `T(z)` of the Halpern iterate before the last step"
@@ -425,28 +425,6 @@ function initialize(
 end
 
 """
-    solve!(state::HSDPDLPState, milp, algo)
-
-Run H-PDLP until termination, with the loop structure of [`HPDLP`](@ref).
-"""
-function solve!(
-        state::HSDPDLPState,
-        milp::MILP,
-        algo::Algorithm{HSDPDLP}
-    )
-    check_every = algo.generic.check_every
-    check_every >= 2 || throw(ArgumentError("HSDPDLP needs `check_every >= 2`, got $check_every"))
-    prog = init_progress("HSDPDLP iterations:", algo.generic.show_progress)
-    must_terminate = false
-    @trace while !must_terminate
-        must_terminate = check_pass!(state, milp, algo, prog)
-    end
-    export_certificate!(state.stats, state.infeas, milp)
-    finish_progress!(prog)
-    return state
-end
-
-"""
     check_pass!(state::HSDPDLPState, milp, algo, prog = NoProgress())
 
 Run one block of `check_every` steps, recover the solution, check termination and restart;
@@ -480,26 +458,6 @@ function check_pass!(
 end
 
 """
-    termination_check!(state::HSDPDLPState, milp, algo)
-
-As for the other algorithms, except that the errors are those of the better of two optimality
-candidates (see [`refine_kkt_errors!`](@ref)).
-"""
-function termination_check!(state::HSDPDLPState, milp::MILP, algo::Algorithm{HSDPDLP})
-    (; sol, scratch, stats) = state
-    update_time_elapsed!(stats, algo.generic.time_limit)
-    kkt_errors!(stats.err, scratch, sol, milp, termination_rule(algo)...)
-    stats.extra_products += 2
-    refine_kkt_errors!(state, milp, algo)
-    infeasibility_check!(
-        stats, state.infeas, scratch, ray_candidates(state)..., milp,
-        algo.termination.infeasibility_tol, active_mask(stats),
-    )
-    record_error_history!(stats, algo.generic.record_error_history)
-    return set_termination_status!!(stats, scratch.b1, algo.termination, algo.generic.time_limit)
-end
-
-"""
     refine_kkt_errors!(state, milp, algo)
 
 Second optimality candidate of the paper (§7.2), tried by `termination_check!` after the
@@ -519,6 +477,20 @@ function refine_kkt_errors!(state::HSDPDLPState, milp::MILP, algo::Algorithm{HSD
     stats.extra_products += 2
     keep_better_errors!(stats.err, err_act, scratch, algo.termination)
     return nothing
+end
+
+"""
+Multipliers of the optimality candidate whose errors [`refine_kkt_errors!`](@ref) kept, instance by
+instance.
+"""
+function final_bound_multipliers(state::HSDPDLPState, milp::MILP, algo::Algorithm{HSDPDLP})
+    (; sol, scratch, stats, r_act) = state
+    err = kkt_errors!(KKTErrors(sol), scratch, sol, milp, termination_rule(algo)...)
+    kept = termination_margin!!(batched_similar(err.primal), stats.err, algo.termination)
+    first_candidate = termination_margin!!(batched_similar(err.primal), err, algo.termination)
+    z = split_reduced_cost(sol, milp, last(termination_rule(algo)))
+    # `stats.err` holds the better of the two
+    return ifelse.(transpose(kept) .< transpose(first_candidate), r_act, z)
 end
 
 """
@@ -1003,13 +975,7 @@ function hsd_restart!(state::HSDPDLPState{T}, algo::Algorithm{HSDPDLP}) where {T
     ws.warm = batched_apply!!(rescale, ws.warm, restart, ws.restart_scale, ws.warm)
     Tz.τ = batched_apply!!(rescale, Tz.τ, restart, ws.restart_scale, Tz.τ)
 
-    halpern.inner = batched_apply!!(halpern.inner, restart, halpern.inner) do r, k
-        ifelse(r, zero(k), k)
-    end
-    halpern.restarts = batched_apply!!(halpern.restarts, restart, halpern.restarts) do r, n
-        ifelse(r, n + 1, n)
-    end
-    halpern.fpe_pending = batched_apply!!(r -> r & true, halpern.fpe_pending, restart)
+    finish_restart!(halpern)
     return nothing
 end
 
