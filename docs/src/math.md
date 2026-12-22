@@ -182,7 +182,7 @@ r_i = -\frac{1}{|J_i|} \sum_{j \in J_i} \left(\log|a_{ij}| + s_j\right), \qquad 
 ```
 
 and symmetrically for $s_j$ given $r$ over the nonzeros of column $j$.
-CoolPDLP alternates these two exact updates (block coordinate descent) for `curtis_reid_iter` rounds, starting from $r = s = 0$. It is off by default (`curtis_reid_iter = 0`).
+CoolPDLP alternates these two exact updates (block coordinate descent) for `curtis_reid_iter` rounds, starting from $r = s = 0$. It is off by default (`curtis_reid_iter = 0`), except in `HPRLP`.
 Only nonzero finite entries count: a row or column without any keeps the factor $1$, and the factors are clamped to $[10^{-20}, 10^{20}]$.
 Each update never increases the objective, and each needs one pass over the nonzeros.
 Curtis and Reid instead solve the normal equations of the problem by conjugate gradients, which converges faster but needs more code for the same minimizer.
@@ -207,7 +207,7 @@ D_1 = \cdots D_1^{(2)} D_1^{(1)} \qquad D_2 = D_2^{(1)} D_2^{(2)} \cdots
 
 ### Bound and objective rescaling
 
-With `bound_objective_rescaling = BoundObjectiveRescaling()` (`HPDLP` turns it on, the default elsewhere is `NoRescaling()`), the preconditioned problem is then rescaled by two numbers per instance, as in the experimental setup (Section 4.1) of
+With `bound_objective_rescaling = BoundObjectiveRescaling()` (`HPDLP` and `HPRLP` turn it on, the default elsewhere is `NoRescaling()`), the preconditioned problem is then rescaled by two numbers per instance, as in the experimental setup (Section 4.1) of
 
 > Chen, Kaihuang, Defeng Sun, Yancheng Yuan, Guojun Zhang, and Xinyuan Zhao. "HPR-LP: An implementation of an HPR method for solving linear programming." [arXiv:2408.12179](https://arxiv.org/abs/2408.12179)
 
@@ -264,6 +264,7 @@ With `bound_multiplier = FiniteBounds()` (the default, as in Applegate et al. 20
 For a problem whose variables are all boxed, the dual residual is therefore zero for every $y$, and the complementarity violation $z (x - \text{bound})$ only enters the gap, where it can cancel against $y^\top (Ax - b)$ when $x$ is infeasible.
 `bound_multiplier = ActiveBounds()` keeps a reduced cost in $z$ only where $x$ is on the matching bound and counts it in the dual residual elsewhere (`"finite"` and `"active"` through MOI).
 It is the default of `HPDLP`: its primal weight controller reads the ratio of the dual and primal residuals, which must not vanish structurally.
+`HPRLP` ignores `bound_multiplier`: its $z$ is the $\bar z$ of its splitting.
 
 ## Infeasibility detection
 
