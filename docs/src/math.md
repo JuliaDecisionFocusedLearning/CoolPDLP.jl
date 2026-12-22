@@ -320,7 +320,7 @@ Crossed bounds ($\ell > u$) are reported as infeasible before the solve, without
 `HPDLP` runs the following outer loop. Write $T$ for an operator that is firmly nonexpansive in a metric $P$. Each step is reflected and anchored (Halpern):
 
 ```math
-z^{k+1} = \frac{k+1}{k+2} \left( \gamma \, (2 T(z^k) - z^k) + (1 - \gamma) \, z^k \right) + \frac{1}{k+2} \, z^0
+z^{k+1} = \frac{k+1}{k+2} \left( (1 + \gamma) \, T(z^k) - \gamma \, z^k \right) + \frac{1}{k+2} \, z^0
 ```
 
 where $k$ counts steps since the last restart and $z^0$ is the anchor. $T(z^k)$ is the reported point.
@@ -351,4 +351,5 @@ This is the method of [Lu, Peng & Yang (2025)](https://arxiv.org/abs/2507.14051)
 | PID $(k_P, k_I, k_D, \zeta)$ | (0.99, 0.01, 0, 0.3) |
 | preconditioning | Ruiz 10 + Pock-Chambolle ($\alpha = 1$) + bound/objective rescaling, as in the paper but without its 12 geometric-mean passes |
 | ray candidates | $T(z) - z^0$, $T(z)$ |
+| active-set step size boost | not implemented |
 
