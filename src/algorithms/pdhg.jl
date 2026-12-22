@@ -29,12 +29,12 @@ $(TYPEDFIELDS)
 @kwdef mutable struct PDHGState{
         T <: Number, V <: AbstractVecOrMat{T},
         SS <: StepSizes, Sc <: Scratch, CS <: ConvergenceStats,
-        L <: Union{Nothing, PrimalDualSolution{T, V}}, IW <: Union{Nothing, InfeasibilityWorkspace},
+        IW <: InfeasibilityWorkspace,
     } <: AbstractState{T, V}
     "current solution"
     sol::PrimalDualSolution{T, V}
-    "solution before the last step, saved by [`save_last!`](@ref) for the infeasibility check (`nothing` when it is disabled)"
-    sol_last::L
+    "solution before the last step, saved by [`save_last!`](@ref) for the infeasibility check"
+    sol_last::PrimalDualSolution{T, V}
     "step sizes"
     step_sizes::SS
     "scratch space"
@@ -64,17 +64,15 @@ function initialize(
         starting_time::Float64
     ) where {T, V}
     ω = batched_expand(sol.x, one(T))
-    η, norm_A, norm_Q = initial_stepsize(milp, ω, algo.step_size)
-    step_sizes = StepSizes(; η, ω, norm_A, norm_Q)
+    step_sizes = initial_stepsize(milp, ω, algo.step_size)
     scratch = Scratch(sol)
     # the error history is seeded with the starting point, so its errors must be filled already
     err = KKTErrors(sol)
     kkt_errors!(err, scratch, sol, milp, termination_rule(algo)...)
-    tol = algo.termination.infeasibility_tol
-    stats = ConvergenceStats(err; ray = ray_buffer(sol, tol), starting_time, extra_products = 2)
-    infeas = InfeasibilityWorkspace(sol, tol)
+    stats = ConvergenceStats(err; ray = zero(sol), starting_time, extra_products = 2)
+    infeas = InfeasibilityWorkspace(sol)
     # only the infeasibility check needs the previous iterate
-    sol_last = ray_buffer(sol, tol)
+    sol_last = zero(sol)
     state = PDHGState(; sol, sol_last, step_sizes, scratch, stats, infeas)
     return state
 end
@@ -93,7 +91,7 @@ function solve!(
         end
         # the infeasibility check compares with the iterate before the last step, so only that
         # step needs it saved
-        save_last!(state)
+        save_last!(state, algo.termination.infeasibility_tol)
         step!(state, milp)
         next_progress!(prog, state)
         must_terminate = termination_check!(state, milp, algo)
@@ -104,24 +102,22 @@ function solve!(
 end
 
 """
-    save_last!(state::PDHGState)
+    save_last!(state::PDHGState, infeasibility_tol)
 
 Save the current iterate of `state` into `sol_last`, which [`infeasibility_check!`](@ref)
 compares with. Does nothing when the infeasibility detection is disabled.
 """
-function save_last!(state::PDHGState)
-    save_last!(state.sol_last, state.sol)
+function save_last!(state::PDHGState, ::Number)
+    copy!(state.sol_last, state.sol)
     return nothing
 end
-
-save_last!(sol_last::PrimalDualSolution, sol::PrimalDualSolution) = (copy!(sol_last, sol); nothing)
-save_last!(::Nothing, ::PrimalDualSolution) = nothing
+save_last!(::PDHGState, ::Nothing) = nothing
 
 """
     ray_candidates(state)
 
-For PDHG, the candidate directions are the last step and the current iterate itself (the
-displacement since the starting point, up to a constant).
+For PDHG, the candidate directions are the last step and the current iterate itself, whose
+direction tends to that of the normalized iterate `zᵏ / k` of Applegate et al.
 """
 ray_candidates(state::PDHGState) = ((state.sol, state.sol_last), (state.sol, nothing))
 

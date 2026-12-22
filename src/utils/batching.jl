@@ -84,6 +84,22 @@ batched_mean(val::Number) = val
 batched_mean(val::AbstractVector) = sum(val) / length(val)
 
 """
+    batched_fill(like, val)
+
+Return `val` itself if `like` is a number, or a vector shaped like `like` filled with `val`.
+"""
+batched_fill(::Number, val::Number) = val
+batched_fill(like::AbstractVector, val::Number) = fill!(similar(like, typeof(val)), val)
+
+"""
+    batched_any(cond)
+
+Whether `cond` holds anywhere, for each instance: in a vector, or in each column of a matrix.
+"""
+batched_any(cond::AbstractVector) = any(cond)
+batched_any(cond::AbstractMatrix) = vec(any(cond; dims = 1))
+
+"""
     batched_apply!!(f, dest, args...)
 
 Compute `f(args...)`, column by column into `dest`: directly when every argument is a number,

@@ -29,13 +29,6 @@ function update_time_elapsed!(stats, time_limit)
 end
 
 """
-    DEFAULT_INFEASIBILITY_TOL
-
-Default `infeasibility_tol` of [`TerminationParameters`](@ref) and [`Algorithm`](@ref).
-"""
-const DEFAULT_INFEASIBILITY_TOL = 1.0e-8
-
-"""
     TerminationParameters
 
 # Fields
@@ -46,11 +39,11 @@ $(TYPEDFIELDS)
     "relative tolerance on the KKT errors to decide termination, see [`termination_margin!!`](@ref)"
     termination_reltol::T
     "absolute tolerance on the KKT errors to decide termination, see [`termination_margin!!`](@ref)"
-    termination_abstol::T = termination_reltol
+    termination_abstol::T
     "maximum number of multiplications by both the KKT matrix `K` and its transpose `Kᵀ`"
     max_kkt_passes::I
     "relative tolerance for infeasibility certificates, see [`infeasibility_check!`](@ref); `nothing` disables the detection"
-    infeasibility_tol::E = oftype(termination_reltol, DEFAULT_INFEASIBILITY_TOL)
+    infeasibility_tol::E
 end
 
 function Base.show(io::IO, params::TerminationParameters)
@@ -72,8 +65,7 @@ stored in [`KKTErrors`](@ref), i.e. one plus the raw norm.
 Compute, column by column into `dest`, by how much the KKT errors `err` exceed their tolerances:
 the instance has converged when the result is nonpositive.
 
-Following cuPDLP.jl (`optimality_criteria_met`) and cuOpt (`pdlp_termination_strategy`), with
-`ϵₐ = termination_abstol` and `ϵᵣ = termination_reltol`, convergence means
+With `ϵₐ = termination_abstol` and `ϵᵣ = termination_reltol`, convergence means
 
     ‖primal residual‖ ≤ ϵₐ + ϵᵣ ‖b‖
     ‖dual residual‖   ≤ ϵₐ + ϵᵣ ‖c‖
@@ -104,9 +96,9 @@ $(TYPEDFIELDS)
 """
 mutable struct ConvergenceStats{
         T <: BatchedNumber, F <: Number, I <: Number, S <: Number, C <: BatchedNumber,
-        R <: Union{Nothing, PrimalDualSolution},
-        A <: Union{Nothing, AbstractVector},  # of `Bool`s, traced as `TracedRNumber{Bool}`s
-        IP <: Union{Nothing, AbstractVector},
+        R <: PrimalDualSolution,
+        A <: BatchedNumber,  # `Bool`s, traced as `TracedRNumber{Bool}`s
+        IP <: BatchedNumber,
         X,
     }
     "current KKT error"
@@ -127,13 +119,13 @@ mutable struct ConvergenceStats{
     primal_ray_error::T
     "error of the best dual ray (certificate of primal infeasibility) found at the last check, `Inf` if none qualifies"
     dual_ray_error::T
-    "infeasibility certificates in the original (unscaled) space, filled at the end of `solve!`: `ray.x` is a primal ray (dual infeasibility) and `ray.y` a dual ray (primal infeasibility); `nothing` when the detection is disabled"
+    "infeasibility certificates in the original (unscaled) space, filled at the end of `solve!`: `ray.x` is a primal ray (dual infeasibility) and `ray.y` a dual ray (primal infeasibility); zero for an instance whose status it does not certify"
     ray::R
     "history of KKT errors, indexed by number of KKT passes"
     error_history::Vector{Tuple{I, KKTErrors{T}}}
-    "whether each instance of a batch is still running: the others are frozen, see [`freeze_terminated!`](@ref) (`nothing` without batching)"
+    "whether each instance of a batch is still running: the others are frozen, see [`freeze_terminated!`](@ref) (`true` without batching)"
     active::A
-    "number of KKT passes of each instance of a batch when it terminated, or so far if it is still running (`nothing` without batching)"
+    "number of KKT passes of each instance of a batch when it terminated, or so far if it is still running (unused without batching, see `kkt_passes`)"
     instance_kkt_passes::IP
     "products by `A` or `Aᵀ` outside the KKT passes and the infeasibility checks: the initial KKT errors, the KKT errors of the termination and restart checks, and the restart metrics; see [`matrix_products`](@ref)"
     extra_products::I
@@ -146,19 +138,13 @@ end
 
 Total number of products by `A` or `Aᵀ` made by the solver: two per KKT pass and per KKT pass
 of the infeasibility checks (`stats.ray_passes`), plus `stats.extra_products`, which counts every
-other product (initial KKT errors, termination and restart checks). It is comparable across
-algorithms, whereas `kkt_passes` leaves out the work that differs between them.
+other product (initial KKT errors, termination and restart checks, including the fixed-point
+residuals of the Halpern methods). It is comparable across
+algorithms, whereas `kkt_passes` leaves out the work that differs between them. For an instance
+of a batch, the last two terms are those of the whole batch, which counts on until every
+instance has terminated.
 """
 matrix_products(stats::ConvergenceStats) = 2 * (stats.kkt_passes + stats.ray_passes) + stats.extra_products
-
-"""
-    batched_tracker(like, val)
-
-Return `nothing` if `like` is a number, or a vector shaped like `like` filled with `val`: the
-per-instance bookkeeping of [`ConvergenceStats`](@ref) only exists for a batch.
-"""
-batched_tracker(::Number, ::Number) = nothing
-batched_tracker(like::AbstractVector, val::Number) = fill!(similar(like, typeof(val)), val)
 
 """
     active_mask(stats)
@@ -167,23 +153,17 @@ Return the per-instance mask of the instances still running, or `true` without b
 passed to the masked updates such as [`masked_broadcast!`](@ref).
 """
 active_mask(stats::ConvergenceStats) = active_mask(stats.active)
-active_mask(::Nothing) = true
+active_mask(::Number) = true
 active_mask(active::AbstractVector) = active
 
-instance_or(::Nothing, ::Int, default) = default
-instance_or(v::AbstractVector, i::Int, ::Any) = v[i]
-
-"""
-    batched_fill(like, val)
-
-Return `val` itself if `like` is a number, or a vector shaped like `like` filled with `val`.
-"""
-batched_fill(::Number, val::Number) = val
-batched_fill(like::AbstractVector, val::Number) = fill!(similar(like, typeof(val)), val)
+# without batching, the instance is the whole solve, and `instance_kkt_passes` is never updated
+instance_kkt_passes(stats::ConvergenceStats, i::Int) = instance_kkt_passes(stats.active, stats, i)
+instance_kkt_passes(::Number, stats::ConvergenceStats, ::Int) = stats.kkt_passes
+instance_kkt_passes(::AbstractVector, stats::ConvergenceStats, i::Int) = stats.instance_kkt_passes[i]
 
 function ConvergenceStats(
         err::KKTErrors{T};
-        ray::Union{Nothing, PrimalDualSolution} = nothing,
+        ray::PrimalDualSolution,
         starting_time = current_time(),
         time_elapsed = 0.0,
         kkt_passes::I = 0,
@@ -193,8 +173,8 @@ function ConvergenceStats(
         primal_ray_error = batched_fill(err.primal, convert(eltype(err.primal), Inf)),
         dual_ray_error = batched_fill(err.primal, convert(eltype(err.primal), Inf)),
         error_history = [(kkt_passes, copy(err))],
-        active = batched_tracker(err.primal, true),
-        instance_kkt_passes = batched_tracker(err.primal, kkt_passes),
+        active = batched_fill(err.primal, true),
+        instance_kkt_passes = batched_fill(err.primal, kkt_passes),
         extra_products = zero(kkt_passes),
         algorithm::X = nothing,
     ) where {T, I, S, C, X}
@@ -251,7 +231,9 @@ Return the convergence stats of the `i`-th instance of a batch.
 
 Its termination status is the one this instance reached on its own (optimal or certified
 infeasible) if any, and that of the whole batch otherwise (e.g. a time limit). Its number of KKT
-passes is the one at which it terminated: the instance was frozen from then on.
+passes is the one at which it terminated: the instance was frozen from then on. Its number of
+ray passes is that of the whole batch, since the infeasibility checks run on every instance at
+once.
 """
 function instance(stats::ConvergenceStats, i::Int)
     code_i = instance_num(stats.instance_status_code, i)
@@ -261,7 +243,7 @@ function instance(stats::ConvergenceStats, i::Int)
         ray = instance(stats.ray, i),
         starting_time = stats.starting_time,
         time_elapsed = stats.time_elapsed,
-        kkt_passes = instance_or(stats.instance_kkt_passes, i, stats.kkt_passes),
+        kkt_passes = instance_kkt_passes(stats, i),
         ray_passes = stats.ray_passes,
         termination_status_code = ifelse(
             code_i == not_called, stats.termination_status_code, code_i
@@ -274,6 +256,8 @@ function instance(stats::ConvergenceStats, i::Int)
         algorithm = instance(stats.algorithm, i),
     )
 end
+
+instance(::Nothing, ::Int) = nothing
 
 function Base.show(io::IO, stats::ConvergenceStats)
     (; err, time_elapsed, kkt_passes, ray_passes) = stats
@@ -393,7 +377,7 @@ terminated with, while the rest of the batch keeps going. Its columns of the spa
 still computed, since the batched kernels run over the whole batch.
 """
 freeze_terminated!(stats::ConvergenceStats) = freeze_terminated!(stats, stats.active)
-freeze_terminated!(::ConvergenceStats, ::Nothing) = nothing
+freeze_terminated!(::ConvergenceStats, ::Number) = nothing
 function freeze_terminated!(stats::ConvergenceStats, active::AbstractVector)
     (; kkt_passes) = stats
     running = status_code(MOI.OPTIMIZE_NOT_CALLED)

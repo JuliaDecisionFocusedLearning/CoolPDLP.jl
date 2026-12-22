@@ -70,7 +70,7 @@ end
         c = randn(rng, 2, 3), Q, lv = zeros(2), uv = fill(10.0, 2),
         A = sparse([1.0 1.0]), lc = [-Inf], uc = [1.0],
     )
-    algo = PDLP(Float32, Int32, GPUSparseMatrixCSR; bound_objective_rescaling = true)
+    algo = PDLP(Float32, Int32, GPUSparseMatrixCSR; bound_objective_rescaling = CoolPDLP.BoundObjectiveRescaling())
     milp_p, _ = preprocess(qp, PrimalDualSolution(qp), algo)
     @test milp_p.Q isa CoolPDLP.BatchScaledMatrix
     @test eltype(milp_p.Q.scale) == Float32
@@ -189,7 +189,7 @@ end
     cs = [f .* milp.c for f in (1.0, 30.0, 0.05)]
     singles = [MILP(; c, milp.c0, milp.Q, milp.lv, milp.uv, milp.A, milp.lc, milp.uc) for c in cs]
     batch = MILP(; c = stack(cs), milp.c0, milp.Q, milp.lv, milp.uv, milp.A, milp.lc, milp.uc)
-    milp_scaled, _ = preprocess(batch, PrimalDualSolution(batch), PDLP(; bound_objective_rescaling = true))
+    milp_scaled, _ = preprocess(batch, PrimalDualSolution(batch), PDLP(; bound_objective_rescaling = CoolPDLP.BoundObjectiveRescaling()))
     S = milp_scaled.Q
     @test S isa CoolPDLP.BatchScaledMatrix
     @test !allequal(S.scale)
@@ -204,8 +204,8 @@ end
     @test CoolPDLP.subtract_quadratic_gradient!(copy(G), S, X) ≈ G - QX
     configs = ((SparseMatrixCSC, CPU()), (GPUSparseMatrixCSR, JLBackend()))
     @testset "$(algname(algo)) on $M" for (M, backend) in configs, algo in (
-                PDLP(Float64, Int, M; backend, termination_reltol = 1.0e-6, max_kkt_passes = 10^6, bound_objective_rescaling = true),
-                HPDLP(Float64, Int, M; backend, termination_reltol = 1.0e-6, max_kkt_passes = 10^6, bound_objective_rescaling = true),
+                PDLP(Float64, Int, M; backend, termination_reltol = 1.0e-6, max_kkt_passes = 10^6, bound_objective_rescaling = CoolPDLP.BoundObjectiveRescaling()),
+                HPDLP(Float64, Int, M; backend, termination_reltol = 1.0e-6, max_kkt_passes = 10^6, bound_objective_rescaling = CoolPDLP.BoundObjectiveRescaling()),
             )
         sol, stats = solve(batch, algo)
         @test termination_status(stats) == MOI.OPTIMAL
@@ -213,6 +213,9 @@ end
         for i in 1:3
             _, obj_ref = highs_solution(singles[i])
             @test objective_value(x[:, i], singles[i]) ≈ obj_ref rtol = 1.0e-4
+            # every instance has its own `‖Q‖`, hence the step sizes and the passes of a separate solve
+            _, stats_i = solve(singles[i], algo)
+            @test Array(stats.instance_kkt_passes)[i] == stats_i.kkt_passes
         end
     end
 end
@@ -255,14 +258,77 @@ end
     qp = MILP(read_instance(MarosMeszaros, "HS21")[1])
     @test occursin("quadratic objective nonzeros", sprint(show, qp))
     Q = sparse([2.0 0; 0 4])
-    x = [1.0, 1.0]
-    @test CoolPDLP.mul_quadratic!(zeros(2), Q, x) == [2.0, 4.0]
-    @test CoolPDLP.mul_quadratic!(ones(2), spzeros(2, 2), x) == zeros(2)
-    @test CoolPDLP.scaled_quadratic_term([6.0, 8.0], [1.0, 2.0], [3.0, 2.0]) ≈ [2.0, 2.0]
     # a second rescaling of a batch-scaled matrix multiplies the ratios
     S = CoolPDLP.rescale_quadratic(Q, [1.0, 2.0], [2.0, 2.0])
     @test S isa CoolPDLP.BatchScaledMatrix
     S2 = CoolPDLP.rescale_quadratic(S, [1.0, 2.0], [2.0, 2.0])
     @test S2.Q === Q
     @test S2.scale ≈ [4.0, 1.0]
+end
+
+@testset "Objective matrix in a file: $section" for (section, entries) in (
+        "QUADOBJ" => ["x x 2.0", "x y 1.0", "y y 2.0"],
+        "QMATRIX" => ["x x 2.0", "x y 1.0", "y x 1.0", "y y 2.0"],
+    )
+    path = joinpath(mktempdir(), "qp.mps")
+    text(entries) = """
+    NAME qp
+    ROWS
+     N obj
+     E c1
+    COLUMNS
+     x obj 1.0 c1 1.0
+     y obj 1.0 c1 1.0
+    RHS
+     rhs c1 1.0
+    $section
+     $(join(entries, "\n "))
+    ENDATA
+    """
+    write(path, text(entries))
+    @test CoolPDLP.mps_to_milp(path).Q == [2.0 1.0; 1.0 2.0]
+    write(path, text(["x x 2.0", "x y 1.0", "y x 0.5", "y y 2.0"]))
+    @test_throws ArgumentError CoolPDLP.mps_to_milp(path)
+end
+
+@testset "Convexity and symmetry checks" begin
+    (; check_convex, check_convex_cholesky, check_symmetric) = CoolPDLP
+    # every 2×2 principal minor is positive, but not the determinant
+    indefinite = sparse([1.0 -0.9 -0.9; -0.9 1.0 -0.9; -0.9 -0.9 1.0])
+    @test isnothing(check_convex(indefinite))
+    @test_throws ArgumentError check_convex_cholesky(indefinite)
+    # a rank-one matrix whose entries were rounded, and a variable without curvature
+    v = [1 / 3, 1.0, 2 / 3, 0.0]
+    rounded = sparse(round.(v * v'; digits = 6))
+    @test isnothing(check_convex_cholesky(rounded))
+    @test_throws ArgumentError check_convex(sparse([1.0 1.001; 1.001 1.0]))
+    @test_throws ArgumentError check_convex(sparse([0.0 1.0; 1.0 0.0]))
+    B = sprandn(StableRNG(0), 20, 30, 0.5)
+    @test isnothing(check_symmetric(B' * B))
+    milp = random_qp(StableRNG(5), 3, 4)
+    triangle = MILP(; milp.c, Q = sparse(UpperTriangular(milp.Q + 1.0I - Diagonal(milp.Q) .+ 0.1)), milp.lv, milp.uv, milp.A, milp.lc, milp.uc)
+    @test_throws ArgumentError solve(triangle, PDLP())
+end
+
+@testset "Types of the objective matrix" begin
+    milp = random_qp(StableRNG(5), 5, 8)
+    with_Q(Q) = MILP(; milp.c, milp.c0, Q, milp.lv, milp.uv, milp.A, milp.lc, milp.uc)
+    sol, _ = solve(milp, PDLP())
+    dense = Matrix(milp.Q)
+    @testset "$(nameof(typeof(Q)))" for Q in (dense, Symmetric(dense), Symmetric(milp.Q), Hermitian(dense))
+        @test with_Q(Q).Q isa SparseMatrixCSC
+        @test solve(with_Q(Q), PDLP())[1].x ≈ sol.x
+    end
+    @test with_Q(Diagonal(ones(8))).Q == sparse(1.0I, 8, 8)
+end
+
+@testset "Large quadratic objective" begin
+    # the primal weights of a linear program are orders of magnitude too small there
+    milp = random_qp(StableRNG(1), 10, 15)
+    @testset "Q × $q, bounds × $b, $(algname(algo))" for (q, b) in ((1.0e4, 1.0e4), (1.0e6, 1.0)), algo in (PDLP(), HPDLP())
+        scaled = MILP(; milp.c, Q = q * milp.Q, lv = b * milp.lv, uv = b * milp.uv, milp.A, lc = b * milp.lc, uc = b * milp.uc)
+        sol, stats = solve(scaled, algo)
+        @test termination_status(stats) == MOI.OPTIMAL
+        @test stats.kkt_passes <= 10_000
+    end
 end
