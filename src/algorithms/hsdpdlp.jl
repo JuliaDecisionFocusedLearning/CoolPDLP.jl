@@ -9,7 +9,7 @@ gives the optimal pair `(x, y) / τ`, one with `τ = 0` and `κ = -cᵀx - p(-y;
 positive an infeasibility certificate. The iteration therefore always has something to converge
 to, whatever the status of the LP.
 
-The PDHG operator `T` of the embedding (eq. 28 of the paper) projects the dual block `(α, y)` onto
+The PDHG operator `T` of the embedding (eq. 32 of the paper) projects the dual block `(α, y)` onto
 `K[lc, uc]*` (through Moreau's identity, a Euclidean projection onto `K[lc, uc]`) and the primal
 block `(τ, x)` onto `K[lv, uv]` in the metric `diag(1/μ, I/η)`, implicitly in `τ`. Both reduce to a
 scalar root, found by the safeguarded Newton method of Algorithm 1.
@@ -28,18 +28,33 @@ Optimality and infeasibility are both read off the iterates of the embedding: an
 certificate within `infeasibility_tol`, exposed in `stats.ray` like the ray detection of the other
 algorithms.
 
-Its defaults follow the paper: step sizes `η = λ/ω`, `σ = λω` for `x` and `(α, y)` and `μ = ν/(λω)`
+Its defaults follow the paper: the parameters of [`HSDParameters`](@ref), step sizes `η = λ/ω`, `σ = λω` for `x` and `(α, y)` and `μ = ν/(λω)`
 for `τ`, with `λ = ν / ‖A‖₂` and `ν = invnorm_scaling = 0.998`; the restarts of [`HPDLP`](@ref)
-checked every `200` iterations; a PI primal weight controller (`pid_kp = 0.97`, `pid_ki = 0.05`,
-`pid_integral_discount = 0.3`) held in the certificate regime.
+checked every `200` iterations; and a PI primal weight controller held in the certificate regime.
 
-Deviations from the paper: the Newton tolerance is `1e-9` (see `HSD_NEWTON_TOL`); the primal
-weight stays within `[1e-4, 1e4]` with anti-windup; and the preconditioning skips the `12` geometric-mean
-passes of the paper, keeping its `10` Ruiz passes and Pock-Chambolle with `α = 1`. The last stage
-of the paper, the rescaling of the bounds and the objective, is done by the embedding itself
-(see [`hsd_problem`](@ref)), with the norm of the paper, so `bound_objective_rescaling` stays off. The optimality test tries both reduced-cost candidates of the paper
-(see [`refine_kkt_errors!`](@ref)). Infeasibility can only be reported when
-`infeasibility_tol` is not `nothing`.
+Deviations from the paper:
+
+- the Newton tolerance `newton_tol` is `1e-9`: the `1e-6` of the paper stalls the outer iteration
+  on some problems. The method also stops once its step no longer moves the root;
+- the preconditioning skips the `12` geometric-mean passes of the paper, keeping its `10` Ruiz
+  passes and Pock-Chambolle with `α = 1`. The last stage of the paper, the rescaling of the bounds
+  and the objective, is done by the embedding itself (see [`hsd_problem`](@ref)), with the norm of
+  the paper, so `bound_objective_rescaling` stays off;
+- a warm start `(x⁰, y⁰)` with `y⁰ ≠ 0` is anchored at `(1, x⁰, α⁰, y⁰)` with the smallest `α⁰` of
+  the box cone instead of `1` (the paper only starts from `(1, 0, 1, 0)`), so that an optimal pair
+  is a fixed point;
+- the certificates are tested by [`infeasibility_check!`](@ref), like those of the other algorithms:
+  one tolerance `infeasibility_tol` for both candidates rather than `1e-9` for `T(z)` and `1e-10`
+  for its displacement, in the L2 norm rather than the maximum norm, on the larger of the original
+  and preconditioned violations, relative to the bounds or costs, and only for an objective which
+  is not negligible next to its terms. They are not normalized, and the detection is off when
+  `infeasibility_tol` is `nothing`;
+- the optimality test tries both reduced-cost candidates of the paper (see
+  [`refine_kkt_errors!`](@ref)), but the active-set one ignores the sign of the reduced cost of a
+  fixed variable, which cannot be wrong.
+
+The errors in the returned statistics are those of the better candidate, so recomputing them from
+the solution with `bound_multiplier` alone can give larger ones.
 """
 abstract type HSDPDLP <: AbstractAlgorithmKind end
 
@@ -55,22 +70,53 @@ function (::Type{HSDPDLP})(args...; kwargs...)
     )
 end
 
+"""
+    HSDParameters
+
+Parameters of [`HSDPDLP`](@ref) that the other algorithms do not read.
+
+# Fields
+
+$(TYPEDFIELDS)
+"""
+struct HSDParameters{T <: Number, I <: Number}
+    "reflection coefficient `γ` of the Halpern iteration, as in [`HalpernParameters`](@ref)"
+    reflection_coefficient::T
+    "proportional gain of the PI primal weight controller"
+    pid_kp::T
+    "integral gain of the PI primal weight controller"
+    pid_ki::T
+    "discount applied to the integral term of the PI primal weight controller at each restart"
+    pid_integral_discount::T
+    "value of `ρ = κ⁺ / (τ + κ⁺)` above which the primal weight is held (certificate regime)"
+    certificate_threshold::T
+    "relative tolerance `ϵ_N` of the safeguarded Newton method, raised to `2 eps(T)` if it is smaller"
+    newton_tol::T
+    "maximum number of evaluations of a scalar root function per projection"
+    newton_maxiter::I
+    "a restart point is rescaled to `τ = 1` when its `τ` lies outside `[1 / r, r]`, for this `r`"
+    rescaling_range::T
+    "a restart point is not rescaled to `τ = 1` when `τ` is below this fraction of its other components"
+    rescaling_min_tau::T
+    "a restart point is normalized when its magnitude lies outside `[1 / r, r]`, for this `r`"
+    rescaling_max_magnitude::T
+end
+
 # the controller is PI only, so `pid_kd` is not accepted
 function specific_parameters(
         ::Type{HSDPDLP}, ::Type{T}; reflection_coefficient = 1.0, pid_kp = 0.97, pid_ki = 0.05,
-        pid_integral_discount = 0.3,
+        pid_integral_discount = 0.3, certificate_threshold = 0.9, newton_tol = 1.0e-9,
+        newton_maxiter = 100, rescaling_range = 10.0, rescaling_min_tau = 1.0e-8,
+        rescaling_max_magnitude = 1.0e12,
     ) where {T}
-    return HalpernParameters{T}(reflection_coefficient, pid_kp, pid_ki, 0, pid_integral_discount)
+    return HSDParameters(
+        T(reflection_coefficient), T(pid_kp), T(pid_ki), T(pid_integral_discount),
+        T(certificate_threshold),
+        # below the precision of `T`, the stopping tests could never hold
+        max(T(newton_tol), 2 * eps(T)), Int(newton_maxiter),
+        T(rescaling_range), T(rescaling_min_tau), T(rescaling_max_magnitude),
+    )
 end
-
-"relative tolerance `ϵ_N` of the safeguarded Newton method (the paper's `1e-6` stalls the outer iteration)"
-const HSD_NEWTON_TOL = 1.0e-9
-"factor around the initial primal weight `1` which the weight is kept within (a safeguard, not in the paper)"
-const HSD_OMEGA_WINDOW = 1.0e4
-"maximum number of iterations of the safeguarded Newton method, as in the paper"
-const HSD_NEWTON_MAXITER = 100
-"number of Newton iterations between two convergence tests of [`boxcone_root!`](@ref), each of which reduces over the batch"
-const HSD_NEWTON_CHECK_EVERY = 4
 
 """
     HSDPoint
@@ -164,17 +210,17 @@ mutable struct HSDWorkspace{V <: AbstractVecOrMat, S <: BatchedNumber, B <: Batc
     scale_y::S
     "cross term `⟨AΔx, Δy⟩` of the fixed-point residual"
     cross::S
-    "primal part `Σ bound_term(r) - cᵀx` of `κ` (eq. 49)"
+    "primal part `Σ bound_term(r) - cᵀx` of `κ` (eq. 61)"
     κ_primal::S
-    "dual part `Σ bound_term(y)` of `κ` (eq. 49)"
+    "dual part `Σ bound_term(y)` of `κ` (eq. 61)"
     κ_dual::S
-    "certificate-regime indicator `ρ = κ⁺ / (τ + κ⁺)` (eq. 50)"
+    "certificate-regime indicator `ρ = κ⁺ / (τ + κ⁺)` (eq. 62)"
     ρ::S
-    "primal movement `δp` since the anchor (eq. 46)"
+    "primal movement `δp` since the anchor (eq. 58)"
     δp::S
-    "dual movement `δd` since the anchor (eq. 46)"
+    "dual movement `δd` since the anchor (eq. 58)"
     δd::S
-    "homogeneous rescaling factor of the restart point (eq. 44)"
+    "homogeneous rescaling factor of the restart point (eq. 56)"
     restart_scale::S
     "scale `1 / (1 + ‖(lc, uc)‖)` of the bounds in the embedding"
     γb::S
@@ -304,9 +350,9 @@ Contribution of one pair of bounds to `‖(l, u)‖₂` as defined in the paper:
 proper interval, an equality once, infinite ends never.
 """
 @inline function hsd_bound_norm(l, u)
-    us = ifelse(isfinite(u), u^2, zero(u))
-    ls = ifelse(isfinite(l) & (l != u), l^2, zero(l))
-    return sqrt(us + ls)
+    us = ifelse(isfinite(u), u, zero(u))
+    ls = ifelse(isfinite(l) & (l != u), l, zero(l))
+    return hypot(us, ls)  # squaring would overflow in `Float32` from about 1.8e19 on
 end
 
 """
@@ -335,6 +381,19 @@ function hsd_problem(milp::MILP{T}, sol::PrimalDualSolution{T}) where {T}
     return hsd, γb, γc
 end
 
+"""
+    hsd_initial_alpha(y, hsd)
+
+Return the `α` of the first anchor, one per instance: `1` for `y = 0`, as in the paper, and the
+smallest value such that `(α, y)` is in the box cone, `p(-y; lc, uc)`, otherwise. This is the value
+of `α` at a solution with `τ = 1`, so an optimal warm start is a fixed point of the iteration.
+"""
+function hsd_initial_alpha(y::AbstractVecOrMat{T}, hsd::NamedTuple) where {T}
+    dobj = colsum!!(batched_expand(y, zero(T)), bound_term.(y, hsd.lc, hsd.uc))
+    ny = colnorm!!(batched_expand(y, zero(T)), y)
+    return batched_apply!!((n, d) -> ifelse(n > zero(n), -d, one(d)), dobj, ny, dobj)
+end
+
 function initialize(
         milp::MILP{T},
         sol::PrimalDualSolution{T, V},
@@ -342,9 +401,8 @@ function initialize(
         starting_time::Float64
     ) where {T, V}
     hsd, γb, γc = hsd_problem(milp, sol)
-    # the practical anchor (1, x⁰, 1, y⁰) of the paper, (1, 0, 1, 0) from the default start
     xy = PrimalDualSolution(sol.x .* transpose(γb), sol.y .* transpose(γc))
-    z = HSDPoint(xy, batched_expand(sol.x, one(T)), batched_expand(sol.x, one(T)))
+    z = HSDPoint(xy, batched_expand(sol.x, one(T)), hsd_initial_alpha(xy.y, hsd))
     Tz = copy(z)
     z_anchor = copy(z)
     ω = batched_expand(sol.x, one(T))
@@ -413,53 +471,99 @@ function check_pass!(
     must_terminate = termination_check!(state, milp, algo)
     halpern_restart_check!(state.halpern, algo.restart, must_terminate, active_mask(state.stats))
     hsd_restart!(state, algo)
-    state.stats.algorithm.newton_iterations = masked_apply!!(
-        n -> n + zero(n), state.stats.algorithm.newton_iterations, active_mask(state.stats), state.ws.newton_iters
+    # no mask: the counter of a frozen instance does not move, and an instance frozen by the check
+    # above still has to report its last block
+    state.stats.algorithm.newton_iterations = copy_into!!(
+        state.stats.algorithm.newton_iterations, state.ws.newton_iters
     )
     return must_terminate
 end
 
 """
-    refine_kkt_errors!(state, milp, norm)
+    termination_check!(state::HSDPDLPState, milp, algo)
 
-Second optimality candidate of the paper (§6.2), tried by `termination_check!` after the
-projection `Π_R(c - Aᵀy)` of [`kkt_errors!`](@ref): the active-set reduced cost `r_act`: the reduced cost `q = c - Aᵀy` kept only
-where the last primal projection put `x` on a bound and `q` has the sign of a multiplier of that
-bound, zero elsewhere. Where `Π_R(q)` charges a nonzero multiplier of an inactive bound to the
-gap, this one charges it to the dual residual instead. The errors of the better candidate end up
-in `state.stats.err`. Costs three products by `A` or `Aᵀ`.
-`r_act` is given to [`kkt_errors!`](@ref) as a [`GivenMultipliers`](@ref), so `bound_multiplier`
-only selects the first candidate.
-
-A frozen instance of a batch keeps its `r_act`, hence its errors.
+As for the other algorithms, except that the errors are those of the better of two optimality
+candidates (see [`refine_kkt_errors!`](@ref)).
 """
-function refine_kkt_errors!(state::HSDPDLPState, milp::MILP, norm::TerminationNorm)
+function termination_check!(state::HSDPDLPState, milp::MILP, algo::Algorithm{HSDPDLP})
+    (; sol, scratch, stats) = state
+    update_time_elapsed!(stats, algo.generic.time_limit)
+    kkt_errors!(stats.err, scratch, sol, milp, termination_rule(algo)...)
+    stats.extra_products += 2
+    refine_kkt_errors!(state, milp, algo)
+    infeasibility_check!(
+        stats, state.infeas, scratch, ray_candidates(state)..., milp,
+        algo.termination.infeasibility_tol, active_mask(stats),
+    )
+    record_error_history!(stats, algo.generic.record_error_history)
+    return set_termination_status!!(stats, scratch.b1, algo.termination, algo.generic.time_limit)
+end
+
+"""
+    refine_kkt_errors!(state, milp, algo)
+
+Second optimality candidate of the paper (§7.2), tried by `termination_check!` after the
+projection `Π_R(c - Aᵀy)` of [`kkt_errors!`](@ref): the active-set reduced cost `r_act`, which
+keeps the reduced cost `q = c - Aᵀy` only where the last primal projection put `x` on a bound and
+`q` has the sign of a multiplier of that bound. Where `Π_R(q)` charges a nonzero multiplier of an
+inactive bound to the gap, this one charges it to the dual residual instead. The errors of the
+candidate which is closer to termination end up in `state.stats.err`. Costs one product by `A` and
+one by `Aᵀ`.
+
+`bound_multiplier` only selects the first candidate.
+"""
+function refine_kkt_errors!(state::HSDPDLPState, milp::MILP, algo::Algorithm{HSDPDLP})
     (; sol, Tz, hsd, scratch, stats, r_act, err_act) = state
-    c = lp_objective(milp)
-    At_y = lp_mul_At!(scratch.x, milp, sol.y)
-    τr = transpose(Tz.τ)
-    masked_broadcast!(active_reduced_cost, r_act, active_mask(stats), c, At_y, Tz.xy.x, hsd.lv, hsd.uv, τr)
-    kkt_errors!(err_act, scratch, sol, milp, norm, GivenMultipliers(r_act))
-    stats.extra_products += 3
-    keep_smaller_errors!(stats.err, err_act, scratch)
+    rule = ActiveSetMultipliers(r_act, Tz.xy.x, hsd.lv, hsd.uv, transpose(Tz.τ), active_mask(stats))
+    kkt_errors!(err_act, scratch, sol, milp, algo.generic.termination_norm, rule)
+    stats.extra_products += 2
+    keep_better_errors!(stats.err, err_act, scratch, algo.termination)
     return nothing
 end
 
 """
-Active-set reduced cost of one coordinate: `q = c - a` if `x` sits on a finite bound of the box
-cone (where `box_clip` puts it exactly) and `q` has the sign of that bound's multiplier, else `0`.
+    ActiveSetMultipliers
+
+The [`BoundMultiplier`](@ref) rule of [`refine_kkt_errors!`](@ref): [`active_reduced_cost`](@ref)
+at the PDHG point `(x, τ)`, written into `r_act`, where a frozen instance of a batch keeps its
+values, hence its errors.
 """
-@inline function active_reduced_cost(c, a, x, l, u, τ)
-    q = c - a
+struct ActiveSetMultipliers{V <: AbstractVecOrMat, B <: AbstractVecOrMat, S, A} <: BoundMultiplier
+    r_act::V
+    x::V
+    lv::B
+    uv::B
+    τ::S
+    active::A
+end
+
+function bound_multipliers!(_, c_At_y, _, _, _, rule::ActiveSetMultipliers)
+    (; r_act, x, lv, uv, τ, active) = rule
+    masked_broadcast!(active_reduced_cost, r_act, active, c_At_y, x, lv, uv, τ)
+    return r_act
+end
+
+"""
+Active-set part of the reduced cost `q` of one coordinate: `q` if `x` sits on a finite bound of the
+box cone (where `box_clip` puts it exactly) and `q` has the sign of that bound's multiplier, else `0`.
+"""
+@inline function active_reduced_cost(q, x, l, u, τ)
     low = isfinite(l) & (x <= l * τ)
     up = isfinite(u) & (x >= u * τ)
     return ifelse((low & (q > zero(q))) | (up & (q < zero(q))), q, zero(q))
 end
 
-"Overwrite, instance by instance, the errors in `err` by those in `alt` where `alt` is relatively smaller."
-function keep_smaller_errors!(err::KKTErrors, alt::KKTErrors, scratch::Scratch)
-    a = relative!!(scratch.b1, err)
-    b = relative!!(scratch.b2, alt)
+"""
+    keep_better_errors!(err, alt, scratch, params)
+
+Overwrite, instance by instance, the errors in `err` by those in `alt` where they are closer to
+termination (see [`termination_margin!!`](@ref)).
+"""
+function keep_better_errors!(
+        err::KKTErrors, alt::KKTErrors, scratch::Scratch, params::TerminationParameters,
+    )
+    a = termination_margin!!(scratch.b1, err, params)
+    b = termination_margin!!(scratch.b2, alt, params)
     pick(a, b, x, y) = ifelse(b < a, y, x)
     err.primal = batched_apply!!(pick, err.primal, a, b, err.primal, alt.primal)
     err.primal_scale = batched_apply!!(pick, err.primal_scale, a, b, err.primal_scale, alt.primal_scale)
@@ -474,7 +578,7 @@ end
     ray_candidates(state::HSDPDLPState)
 
 For H-PDLP, the candidate certificates are those of the paper: the `(x, y)` block of the PDHG
-point `T(z)` itself, and its displacement since the anchor of the last restart (eq. 54).
+point `T(z)` itself, and its displacement since the anchor of the last restart (eq. 66).
 """
 ray_candidates(state::HSDPDLPState) = ((state.Tz.xy, state.z_anchor.xy), (state.Tz.xy, nothing))
 
@@ -485,9 +589,8 @@ Write the solution `(x, y) / τ` of the original (preconditioned) LP recovered f
 `Tz`, undoing the normalization of [`hsd_problem`](@ref). An instance with `τ = 0`, which sits on
 the certificate branch, gets zeros.
 
-A frozen instance of a batch (see `active_mask`) keeps the solution of its termination check.
-Its `T(z)` no longer moves either (see [`hsd_step!`](@ref)), so the mask only makes sure that
-the solution is exactly the one its termination was decided on.
+A frozen instance of a batch (see `active_mask`) keeps the solution its termination was decided on.
+The mask is needed for that: its `T(z)` still changes once, see [`hsd_step!`](@ref).
 """
 function recover_solution!(sol::PrimalDualSolution, Tz::HSDPoint, ws::HSDWorkspace, active)
     # the scale factors are formed outside the broadcasts: under Reactant, a `Float32` division
@@ -513,15 +616,16 @@ function hsd_step!(
     (; Tz, z, z_anchor, hsd, ws, step_sizes, scratch, halpern) = state
     γ = algo.specific.reflection_coefficient
     active = active_mask(state.stats)
-    hsd_operator!(Tz, z, ws, hsd, step_sizes, algo.step_size.invnorm_scaling, active)
+    hsd_operator!(Tz, z, ws, hsd, step_sizes, algo, active)
     if fixed_point_error
         halpern.fpe = hsd_fixed_point_error!!(halpern.fpe, ws, scratch, z, Tz, hsd.A)
         state.stats.extra_products += 1
     end
     w = batched_apply!!(k -> (k + 1) / (k + 2), scratch.b1, halpern.inner)
-    # a frozen instance of a batch keeps its `z`, hence its `T(z)` and its solution: its step
-    # sizes only change when it restarts, and its Newton roots stay at their warm starts, which
-    # are the roots of its last step (see `active_mask` and `boxcone_root!`)
+    # a frozen instance of a batch keeps its `z`, but not quite its `Tz`: the step which preceded its
+    # termination moved `z` after computing `Tz`, so the next one evaluates the operator at the new
+    # `z`, with the old Newton roots (see `boxcone_root!`). Its `Tz` no longer means anything, which
+    # is why everything derived from it is masked
     halpern_combine!(z.xy.x, w, γ, Tz.xy.x, z_anchor.xy.x, active)
     halpern_combine!(z.xy.y, w, γ, Tz.xy.y, z_anchor.xy.y, active)
     z.τ = halpern_combine!!(z.τ, w, γ, Tz.τ, z_anchor.τ, active)
@@ -575,13 +679,13 @@ copy_into!!(dest::AbstractVector, src::AbstractVector) = copyto!(dest, src)
     return ifelse(low, l, ifelse(up, u, zero(l))), low | up
 end
 
-"term of `φ'(τ)` (eq. 32) for one coordinate of a Euclidean box-cone projection of `w`"
+"term of `φ'(τ)` (eq. 36) for one coordinate of a Euclidean box-cone projection of `w`"
 @inline function euclid_g(w, l, u, τ)
     b, clipped = clip_bound(w, l, u, τ)
     return ifelse(clipped, b * (b * τ - w), zero(w))
 end
 
-"term of the slope (eq. 33) for one coordinate of a Euclidean box-cone projection of `w`"
+"term of the slope (eq. 37) for one coordinate of a Euclidean box-cone projection of `w`"
 @inline function euclid_d(w, l, u, τ)
     b, clipped = clip_bound(w, l, u, τ)
     return ifelse(clipped, b * b, zero(w))
@@ -590,7 +694,7 @@ end
 """
     primal_g(x̃, c, η, η⁻¹, l, u, τ)
 
-Term of `ψ(τ)` (eq. 38) for one coordinate of the implicit primal projection, where
+Term of `ψ(τ)` (eq. 42) for one coordinate of the implicit primal projection, where
 `x(τ) = clip(x̃ - ηcτ, lτ, uτ)`: `-c x(τ)` if it is not clipped, `l (lτ - x̃) / η` if it is clipped
 to `lτ` (the terms in `c` cancel out), and likewise for `u`. The inverse step `η⁻¹` is passed in
 because, under Reactant, a `Float32` division by a traced number inside a broadcast fails to compile.
@@ -613,7 +717,7 @@ end
     primal_residual!!(g, d, buf, xt, tt, μ, η, η⁻¹, c, lv, uv, t)
 
 Return the residual `g(t)` of the scalar root and its Newton denominator `d(t)`, for the dual
-projection (`φ'` of eq. 32 at the point `(tt, wt)`) or the primal one (`ψ` of eq. 38 for the
+projection (`φ'` of eq. 36 at the point `(tt, wt)`) or the primal one (`ψ` of eq. 42 for the
 shift `(tt, xt)`), using `buf` as scratch.
 """
 @inline function dual_residual!!(
@@ -654,7 +758,7 @@ test `|g| ≤ d_min ϵ/(1+ϵ) t` can be out of reach in floating point when the 
 """
 @inline function newton_update(t, g, d, lo, hi, hi0, Δ, done, dmin, ϵ)
     # a root at zero is only reached through `g(0) ≥ 0`
-    converged = (abs(g) <= dmin * ϵ / (1 + ϵ) * t) | (iszero(t) & (g >= zero(g)))
+    converged = ((1 + ϵ) * abs(g) <= dmin * ϵ * t) | (iszero(t) & (g >= zero(g)))
     negative = g < zero(g)
     lo2 = ifelse(negative, t, lo)
     hi2 = ifelse(negative, hi, t)
@@ -696,16 +800,16 @@ Apply [`newton_update`](@ref) to every instance, from the residual just evaluate
 end
 
 """
-    boxcone_root!(ws, (lc, uc) or (c, lv, uv), warm, dmin, active = true)
+    boxcone_root!(ws, (lc, uc) or (c, lv, uv), warm, dmin, params, active = true)
 
 Find, for every instance, the `τ ≥ 0` with `g(τ) ≥ 0` and `τ g(τ) = 0` by the safeguarded Newton
 method of Algorithm 1, warm-started from `warm`, and return it (in `ws.t`).
 
 The iterations are masked per instance and the loop is a `@trace while`, whose trip count is
-data-dependent: under Reactant, it compiles to a `while` of the XLA program. It tests for convergence
-every `HSD_NEWTON_CHECK_EVERY` iterations, and stops once every instance has converged, or after
-`HSD_NEWTON_MAXITER` iterations (rounded up to the next test). The frozen instances of a batch
-(`active` false, see `active_mask`) count as converged from the start: they keep their warm
+data-dependent: under Reactant, it compiles to a `while` of the XLA program. It stops once every
+instance has converged, or after `newton_maxiter` evaluations. Convergence is tested after each of
+them, since two are usually enough and one costs more than the test. The frozen instances of a
+batch (`active` false, see `active_mask`) count as converged from the start: they keep their warm
 start, and never hold the loop up.
 
 This root, with [`box_clip`](@ref) after it, is the projection onto the box cones, so it is where
@@ -715,9 +819,10 @@ of [`certificate_regime!!`](@ref), the active-set reduced cost of [`refine_kkt_e
 and the infeasibility rays.
 """
 function boxcone_root!(
-        ws::HSDWorkspace{V}, data::Union{NTuple{2}, NTuple{3}}, warm::BatchedNumber, dmin::BatchedNumber, active = true,
-    ) where {V}
-    ϵ = newton_tolerance(eltype(V))
+        ws::HSDWorkspace, data::Union{NTuple{2}, NTuple{3}}, warm::BatchedNumber, dmin::BatchedNumber,
+        params::HSDParameters, active = true,
+    )
+    ϵ = params.newton_tol
     # start from the warm start itself: its residual sets the bracket, and its Newton step is
     # usually the root already
     ws.t = batched_apply!!(w -> max(w, zero(w)), ws.t, warm)
@@ -726,27 +831,13 @@ function boxcone_root!(
     count_newton!(ws)
     newton_step!(ws, dmin, ϵ)
     iter = 1
-    @trace while (iter < HSD_NEWTON_MAXITER) & !batched_all(identity, ws.done)
-        newton_block!(ws, data, dmin, ϵ)
-        iter += HSD_NEWTON_CHECK_EVERY
-    end
-    return ws.t
-end
-
-"""
-    newton_block!(ws, data, dmin, ϵ)
-
-Run `HSD_NEWTON_CHECK_EVERY` Newton iterations of [`boxcone_root!`](@ref) without testing for
-convergence. The loop is a plain one, in a function of its own so that `@trace` leaves it alone:
-it is unrolled at trace time.
-"""
-@inline function newton_block!(ws::HSDWorkspace, data::Tuple, dmin::BatchedNumber, ϵ::Number)
-    for _ in 1:HSD_NEWTON_CHECK_EVERY
+    @trace while (iter < params.newton_maxiter) & !batched_all(identity, ws.done)
         newton_residual!(ws, data)
         count_newton!(ws)
         newton_step!(ws, dmin, ϵ)
+        iter += 1
     end
-    return nothing
+    return ws.t
 end
 
 "Evaluate the scalar residual of the dual (`(lc, uc)`) or primal (`(c, lv, uv)`) root at `ws.t`."
@@ -758,9 +849,6 @@ end
     ws.g, ws.d = primal_residual!!(ws.g, ws.d, ws.bx, ws.xt, ws.tt, ws.μ, ws.ηx, ws.inv_ηx, c, lv, uv, ws.t)
     return nothing
 end
-
-"Tolerance of Algorithm 1 in `T`: not below its precision, where the stopping tests could never hold."
-newton_tolerance(::Type{T}) where {T} = max(convert(T, HSD_NEWTON_TOL), 2 * eps(T))
 
 """
     newton_init!(ws, dmin, active)
@@ -786,17 +874,19 @@ end
 end
 
 """
-    hsd_operator!(Tz, z, ws, hsd, step_sizes, ν)
+    hsd_operator!(Tz, z, ws, hsd, step_sizes, algo, active = true)
 
-Evaluate the PDHG operator of the embedding (eq. 28): first the dual block, a projection onto
-`K[lc, uc]*` computed through Moreau's identity (eq. 34), then the primal block, the implicit
-projection onto `K[lv, uv]` (eqs. 35-38). Costs one product by `A` and one by `Aᵀ`.
+Evaluate the PDHG operator of the embedding (eq. 32): first the dual block, a projection onto
+`K[lc, uc]*` computed through Moreau's identity (eq. 38), then the primal block, the implicit
+projection onto `K[lv, uv]` (eqs. 39-42). Costs one product by `A` and one by `Aᵀ`.
 """
 function hsd_operator!(
-        Tz::HSDPoint, z::HSDPoint, ws::HSDWorkspace, hsd::NamedTuple, step_sizes::StepSizes, ν::Number,
-        active = true,
+        Tz::HSDPoint, z::HSDPoint, ws::HSDWorkspace, hsd::NamedTuple, step_sizes::StepSizes,
+        algo::Algorithm{HSDPDLP}, active = true,
     )
     (; c, lv, uv, A, At, lc, uc) = hsd
+    ν = algo.step_size.invnorm_scaling
+    params = algo.specific
     (; η, ω) = step_sizes
     ws.σ = batched_apply!!(*, ws.σ, η, ω)
     ws.ηx = batched_apply!!(/, ws.ηx, η, ω)
@@ -810,7 +900,7 @@ function hsd_operator!(
     σr = transpose(ws.σ)
     @. ws.wt = σr * Ax - z.xy.y
     ws.tt = batched_apply!!((α, σ, τ) -> σ * τ - α, ws.tt, z.α, ws.σ, z.τ)
-    τc = boxcone_root!(ws, (lc, uc), ws.warm, one(eltype(Ax)), active)
+    τc = boxcone_root!(ws, (lc, uc), ws.warm, one(eltype(Ax)), params, active)
     ws.warm = copy_into!!(ws.warm, τc)
     τcr = transpose(τc)
     @. Tz.xy.y = box_clip(ws.wt, lc, uc, τcr) - ws.wt
@@ -822,7 +912,7 @@ function hsd_operator!(
     ηr = transpose(ws.ηx)
     @. ws.xt = z.xy.x + ηr * At_y
     ws.tt = batched_apply!!((τ, μ, α⁺, α) -> τ + μ * (2α⁺ - α), ws.tt, z.τ, ws.μ, Tz.α, z.α)
-    τp = boxcone_root!(ws, (c, lv, uv), Tz.τ, ws.dmin, active)
+    τp = boxcone_root!(ws, (c, lv, uv), Tz.τ, ws.dmin, params, active)
     Tz.τ = copy_into!!(Tz.τ, τp)
     τpr = transpose(Tz.τ)
     @. Tz.xy.x = box_clip(ws.xt - ηr * c * τpr, lv, uv, τpr)
@@ -832,7 +922,7 @@ end
 """
     hsd_fixed_point_error!!(dest, ws, scratch, z, Tz, A)
 
-Compute the fixed-point residual `‖z - T(z)‖_P` in the metric `P` of the operator (eq. 24),
+Compute the fixed-point residual `‖z - T(z)‖_P` in the metric `P` of the operator (eq. 28),
 
     Δτ²/μ + ‖Δx‖²/η + (Δα² + ‖Δy‖²)/σ - 2ΔτΔα - 2⟨AΔx, Δy⟩
 
@@ -860,7 +950,7 @@ end
 """
     certificate_regime!!(dest, ws, scratch, Tz, hsd)
 
-Compute `ρ = κ⁺ / (τ + κ⁺)` at the PDHG point (eqs. 49-50), column by column into `dest`, where
+Compute `ρ = κ⁺ / (τ + κ⁺)` at the PDHG point (eqs. 61-62), column by column into `dest`, where
 `κ = -cᵀx - p(-y; lc, uc) - p(-r; lv, uv)` with the projected reduced cost `r = Π_R(cτ - Aᵀy)`.
 Costs one product by `Aᵀ`.
 """
@@ -885,22 +975,24 @@ end
 
 Restart the instances selected by [`halpern_restart_check!`](@ref): update their primal weight
 with the PI controller of the paper (§5.3), then move both their iterate and their anchor to the
-PDHG point `T(z)`, rescaled as in eq. 44. The other instances are left untouched.
+PDHG point `T(z)`, rescaled as in eq. 56. The other instances are left untouched.
 """
 function hsd_restart!(state::HSDPDLPState{T}, algo::Algorithm{HSDPDLP}) where {T}
     (; Tz, z, z_anchor, hsd, ws, step_sizes, scratch, halpern) = state
     (; restart) = halpern
-    hsd_primal_weight_update!(halpern, step_sizes, ws, scratch, Tz, z_anchor, hsd, algo.specific, algo.step_size.invnorm_scaling)
+    (; rescaling_range, rescaling_min_tau, rescaling_max_magnitude) = algo.specific
+    hsd_primal_weight_update!(halpern, step_sizes, ws, scratch, Tz, z_anchor, hsd, algo)
     state.stats.extra_products += 1  # the `Aᵀy` of `certificate_regime!!`
 
-    # homogeneous rescaling of the restart point (eq. 44)
+    # homogeneous rescaling of the restart point (eq. 56)
     nx = colnorm!!(scratch.b1, Tz.xy.x)
     ny = colnorm!!(scratch.b2, Tz.xy.y)
+    τmin, gmin = inv(rescaling_range), inv(rescaling_max_magnitude)
     ws.restart_scale = batched_apply!!(ws.restart_scale, nx, ny, Tz.α, Tz.τ) do nx, ny, α, τ
         h = max(nx, ny, abs(α))
         g = max(h, τ)
-        extreme = (g < oftype(g, 1.0e-12)) | (g > oftype(g, 1.0e12))
-        normalize = (τ > oftype(τ, 1.0e-8) * h) & ((τ < oftype(τ, 0.1)) | (τ > oftype(τ, 10)))
+        extreme = (g < gmin) | (g > rescaling_max_magnitude)
+        normalize = (τ > rescaling_min_tau * h) & ((τ < τmin) | (τ > rescaling_range))
         ifelse(extreme, inv(g), ifelse(normalize, inv(τ), one(τ)))
     end
     hsd_restart_point!(z_anchor, restart, ws.restart_scale, Tz)
@@ -932,20 +1024,22 @@ function hsd_restart_point!(p::HSDPoint, restart::BatchedNumber, scale::BatchedN
 end
 
 """
-    hsd_primal_weight_update!(halpern, step_sizes, ws, scratch, Tz, z_anchor, hsd, params, ν)
+    hsd_primal_weight_update!(halpern, step_sizes, ws, scratch, Tz, z_anchor, hsd, algo)
 
-PI control of the primal weight (eqs. 46-52) for the instances which restart: the error is
+PI control of the primal weight (eqs. 58-64) for the instances which restart: the error is
 `e = log(δd / (ω δp))` with `δp² = ‖Δx‖² + (λ²/ν) Δτ²` and `δd² = ‖Δy‖² + Δα²` the movements of
 the primal and dual blocks since the anchor, the integral `s ← ζ s + e` and the weight
 `ω ← ω exp(kP e + kI s)`. The weight is held, and the integral reset, in the certificate regime
-`ρ > 0.9`; it is held, with the integral, when a movement vanishes.
+`ρ > certificate_threshold`; it is held, with the integral, when a movement vanishes. As in the
+paper, the weight is not bounded: a window around `1` slows down the problems which need a small one.
 """
 function hsd_primal_weight_update!(
         halpern::HalpernStats, step_sizes::StepSizes, ws::HSDWorkspace, scratch::Scratch,
-        Tz::HSDPoint, z_anchor::HSDPoint, hsd::NamedTuple, params::HalpernParameters, ν::Number,
+        Tz::HSDPoint, z_anchor::HSDPoint, hsd::NamedTuple, algo::Algorithm{HSDPDLP},
     )
     (; restart) = halpern
-    (; pid_kp, pid_ki, pid_integral_discount) = params
+    (; pid_kp, pid_ki, pid_integral_discount, certificate_threshold) = algo.specific
+    ν = algo.step_size.invnorm_scaling
     ws.ρ = certificate_regime!!(ws.ρ, ws, scratch, Tz, hsd)
     ρ = ws.ρ
     Δx = colnorm!!(scratch.b1, @. scratch.x = Tz.xy.x - z_anchor.xy.x)
@@ -960,24 +1054,18 @@ function hsd_primal_weight_update!(
     halpern.pid_error = batched_apply!!(halpern.pid_error, ws.δp, ws.δd, step_sizes.ω) do δp, δd, w
         safelog(δd) - safelog(δp) - log(w)
     end
-    gate = oftype(ν, 0.9)
-    # safeguard (not in the paper): the weight stays within a factor `HSD_OMEGA_WINDOW` of its
-    # initial value 1, and the integral stops accumulating while the proposed weight is outside
-    W = oftype(ν, HSD_OMEGA_WINDOW)
-    proposal(w, e, s) = w * exp(pid_kp * e + pid_ki * (pid_integral_discount * s + e))
-    inside(w) = (w >= inv(W)) & (w <= W)
     halpern.pid_error_sum = batched_apply!!(
-        halpern.pid_error_sum, restart, ρ, ws.δp, ws.δd, step_sizes.ω, halpern.pid_error, halpern.pid_error_sum,
-    ) do r, ρ, δp, δd, w, e, s
-        accumulate = valid(δp, δd) & inside(proposal(w, e, s))
-        ifelse(r, ifelse(ρ > gate, zero(s), ifelse(accumulate, pid_integral_discount * s + e, s)), s)
+        halpern.pid_error_sum, restart, ρ, ws.δp, ws.δd, halpern.pid_error, halpern.pid_error_sum,
+    ) do r, ρ, δp, δd, e, s
+        s_new = ifelse(valid(δp, δd), pid_integral_discount * s + e, s)
+        ifelse(r, ifelse(ρ > certificate_threshold, zero(s), s_new), s)
     end
-    # the integral is already updated, so the proposal is recomputed from the error alone
+    # the integral is already updated here
     step_sizes.ω = batched_apply!!(
         step_sizes.ω, restart, ρ, ws.δp, ws.δd, step_sizes.ω, halpern.pid_error, halpern.pid_error_sum,
-    ) do r, ρ, δp, δd, w, e, s_new
-        update = r & (ρ <= gate) & valid(δp, δd)
-        ifelse(update, clamp(w * exp(pid_kp * e + pid_ki * s_new), inv(W), W), w)
+    ) do r, ρ, δp, δd, w, e, s
+        update = r & (ρ <= certificate_threshold) & valid(δp, δd)
+        ifelse(update, w * exp(pid_kp * e + pid_ki * s), w)
     end
     return nothing
 end

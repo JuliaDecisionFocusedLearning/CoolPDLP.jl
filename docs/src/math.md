@@ -379,7 +379,7 @@ This follows [Lu & Tang, arXiv:2610.17695](https://arxiv.org/abs/2610.17695). Th
 
 PDHG on this embedding projects $(\alpha, y)$ onto $K[\ell_c, u_c]^*$ by Moreau's identity. It projects $(\tau, x)$ onto $K[\ell_v, u_v]$ implicitly in $\tau$. Both projections reduce to a scalar root of a continuous, increasing, piecewise-linear function, found by a safeguarded Newton method.
 
-The restarts are those of HPDLP, in the metric of eq. 24 of the paper. Each restart point is rescaled homogeneously (eq. 44), and the primal weight follows a PI controller that is held while $\kappa^+/(\tau + \kappa^+) > 0.9$.
+The restarts are those of HPDLP, in the metric of eq. 28 of the paper. Each restart point is rescaled homogeneously (eq. 56), and the primal weight follows a PI controller that is held while $\kappa^+/(\tau + \kappa^+) > 0.9$.
 A point with $\tau > 0$ yields $(x, y)/\tau$. As $\tau \to 0$ with $\kappa > 0$, the $(x, y)$ block tends to an infeasibility certificate. CoolPDLP does not read it from $\kappa$: the usual ray detection tests the $(x, y)$ block of $T(z)$ and its displacement since the last restart, whatever $\tau$ and $\kappa$ are, and $\kappa$ only steers the primal weight.
 
 | | paper | `HSDPDLP()` |
@@ -387,10 +387,12 @@ A point with $\tau > 0$ yields $(x, y)/\tau$. As $\tau \to 0$ with $\kappa > 0$,
 | Newton tolerance $\epsilon_N$ | $10^{-6}$ | $10^{-9}$ |
 | Newton stopping | $\lvert g\rvert \leq d_{\min}\epsilon/(1+\epsilon)\,\tau$, or bracket | also stops once the Newton step no longer moves $\tau$ |
 | Newton warm start | previous root | previous root, rescaled with the restart point |
-| primal weight | unbounded | kept in $[10^{-4}, 10^4]$, with anti-windup |
+| anchor | $(1, 0, 1, 0)$ | the same from the default start; $(1, x^0, p(-y^0; \ell_c, u_c), y^0)$ from a start with $y^0 \neq 0$, which makes an optimal pair a fixed point |
 | preconditioning | geometric mean 12 + Ruiz 10 + Pock-Chambolle ($\alpha = 1$) + bound/objective rescaling | the same without the geometric mean; the rescaling is done in the embedding, with the norm of the paper |
-| optimality test | best of $r_{\text{act}}$ and $\Pi_R(q)$ | same |
-| infeasibility | always | only when `infeasibility_tol` is not `nothing` |
+| optimality test | best of $r_{\text{act}}$ and $\Pi_R(q)$ | the same; $r_{\text{act}}$ ignores the sign of $q$ for fixed variables |
+| certificate tolerance | $10^{-9}$ for $T(z)$, $10^{-10}$ for its displacement | `infeasibility_tol` for both ($\sqrt{\epsilon}$ by default), no detection with `nothing` |
+| certificate test | violation over objective, in the $\ell_\infty$ norm, on the original problem | [the test of the other algorithms](@ref "Infeasibility detection"): $\ell_2$ norm, larger of the original and preconditioned violations, relative to the bounds or costs, objective not negligible next to its terms |
+| certificates | normalized to objective $1$ | not normalized |
 
-`stats.algorithm.newton_iterations` counts the root evaluations per instance. [`matrix_products`](@ref CoolPDLP.matrix_products) counts every product by $A$ or $A^\top$, including those of the restart metric and of the termination tests.
+`stats.algorithm.newton_iterations` counts the evaluations of the scalar root functions per instance. [`matrix_products`](@ref CoolPDLP.matrix_products) counts every product by $A$ or $A^\top$, including those of the restart metric and of the termination tests.
 
