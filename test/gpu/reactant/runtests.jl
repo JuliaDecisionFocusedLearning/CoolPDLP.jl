@@ -354,39 +354,42 @@ end
 # backend can service; the extension falls back to the frozen trace-time clock when it cannot.
 const REACTANT_EXT = Base.get_extension(CoolPDLP, :CoolPDLPReactantExt)
 
-# The step size parameters are traced numbers, so a program compiled for one set of them runs
-# with another one, and follows it rather than the values it was compiled with.
-@testset "Step size parameters change without recompiling" begin
-    algo(; kw...) = PDLP(
+# Most parameters are traced numbers, so a program compiled for one set of them runs with another
+# one, and follows it rather than the values it was compiled with. `invnorm_scaling` is left out:
+# `initialize` reads it before the compiled program starts.
+@testset verbose = true "Parameters change without recompiling" begin
+    make_algo(; kw...) = PDLP(
         Float64, Int32, GPUSparseMatrixCSR;
         backend = CPU(), termination_reltol = 1.0e-4, max_kkt_passes = 2000, time_limit = Inf,
         check_every = 50, record_error_history = false, show_progress = false, kw...
     )
-    algo1, algo2 = algo(), algo(; invnorm_scaling = 0.7, primal_weight_damping = 0.2)
-    function compiled_inputs(algo)
+    function inputs(algo)
         milp, sol = preprocess(milp0, sol0, algo)
-        state = initialize(milp, sol, algo; starting_time = time())
-        return map(x -> to_rarray(x; track_numbers = true), (state, milp, algo))
+        return initialize(milp, sol, algo; starting_time = time()), milp, algo
     end
-    function plain_solve(algo)
-        milp, sol = preprocess(milp0, sol0, algo)
-        state = initialize(milp, sol, algo; starting_time = time())
-        solve!(state, milp, algo)
-        return state
-    end
-    # the only compiled program of this test, compiled with the parameters of `algo1`
-    solve_compiled_for_algo1! = Reactant.with_config(;
+    traced_inputs(algo) = map(x -> to_rarray(x; track_numbers = true), inputs(algo))
+    # the only compiled program of this test, compiled with the default parameters
+    default_algo = make_algo()
+    compiled_solve! = Reactant.with_config(;
         dot_general_precision = Reactant.PrecisionConfig.HIGHEST
     ) do
-        @compile solve!(compiled_inputs(algo1)...)
+        @compile solve!(traced_inputs(default_algo)...)
     end
-    state1, state2 = plain_solve(algo1), plain_solve(algo2)
-    # otherwise the comparison below could not tell the two sets of parameters apart
-    @test unwrap(state2.sol.x) != unwrap(state1.sol.x)
-    # run with the parameters of `algo2`, the program follows them and not those of `algo1`
-    inputs2 = compiled_inputs(algo2)
-    solve_compiled_for_algo1!(inputs2...)
-    test_agreement(state2, first(inputs2); rtol = 1.0e-8)
+    default_state = solve!(inputs(default_algo)...)
+    @testset "$(only(keys(change)))" for change in (
+            (; primal_weight_damping = 0.2),
+            (; artificial_decay = 0.2),
+            (; termination_reltol = 1.0e-2),
+            (; max_kkt_passes = 500),
+        )
+        algo = make_algo(; change...)
+        state = solve!(inputs(algo)...)
+        # otherwise the comparison below could not tell the two values apart
+        @test !isapprox(state.sol.x, default_state.sol.x; rtol = 1.0e-4)
+        state_r, milp_r, algo_r = traced_inputs(algo)
+        compiled_solve!(state_r, milp_r, algo_r)
+        test_agreement(state, state_r; rtol = 1.0e-8)
+    end
 end
 
 @testset "Static inner loop" begin
