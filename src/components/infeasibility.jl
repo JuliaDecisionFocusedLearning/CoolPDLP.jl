@@ -15,9 +15,12 @@ the sign conditions of a ray, then tested on both the original (unscaled) and th
   bound, while the projection makes `y` pair with finite constraint bounds), and its dual
   objective `lcᵀ|y|⁺ - ucᵀ|y|⁻ + lvᵀ|r|⁺ - uvᵀ|r|⁻` is positive.
 
-The error of a ray is its violation of the cone conditions divided by its
-objective, which does not depend on the scale of the ray. A ray only qualifies if its objective
-exceeds a small fraction of the sum of its absolute terms, which rules out rounding noise.
+The error of a ray is its violation of the cone conditions divided by its objective, which does
+not depend on the scale of the ray, times the magnitude of the data the objective is made of (the
+bounds for a dual ray, the costs for a primal ray), without which it would shrink as they grow: a
+feasible `x` only implies `violation / objective ≥ 1 / ‖x‖`, so an LP with large solutions could
+otherwise be declared infeasible. A ray only qualifies if its objective exceeds a small fraction of
+the sum of its absolute terms: below that, the infeasibility is within the tolerance on the data.
 
 The objectives are the same in the scaled and original spaces, since `D1` and `D2` cancel out.
 =#
@@ -46,6 +49,8 @@ mutable struct InfeasibilityWorkspace{T <: Number, V <: AbstractVecOrMat{T}, B <
     t3::B
     "per-column scratch"
     t4::B
+    "per-column scratch"
+    t5::B
 end
 
 """
@@ -56,14 +61,14 @@ when the detection is disabled, and then never updated.
 """
 function InfeasibilityWorkspace(sol::PrimalDualSolution{T}) where {T}
     z() = batched_expand(sol.x, zero(T))
-    return InfeasibilityWorkspace(zero(sol), zero(sol), z(), z(), z(), z(), z())
+    return InfeasibilityWorkspace(zero(sol), zero(sol), z(), z(), z(), z(), z(), z())
 end
 
 function instance(ws::InfeasibilityWorkspace, i::Int)
     return InfeasibilityWorkspace(
         instance(ws.ray, i), instance(ws.cand, i),
         instance_num(ws.e, i), instance_num(ws.t1, i), instance_num(ws.t2, i),
-        instance_num(ws.t3, i), instance_num(ws.t4, i),
+        instance_num(ws.t3, i), instance_num(ws.t4, i), instance_num(ws.t5, i),
     )
 end
 
@@ -98,14 +103,14 @@ end
 @inline bound_term_abs(v, l, u) = abs(safeprod_left(l, positive_part(v))) + abs(safeprod_left(u, negative_part(v)))
 
 """
-    ray_error(violation, objective, objective_abs, tol)
+    ray_error(violation, scale, objective, objective_abs, tol)
 
-Certificate error of a ray: `violation / objective` if `objective` is positive and at least
-`tol * objective_abs`, `Inf` otherwise.
+Certificate error of a ray: `violation * scale / objective` if `objective` is positive and at least
+`tol * objective_abs`, `Inf` otherwise. `scale` is the magnitude of the data in the objective.
 """
-@inline function ray_error(violation, objective, objective_abs, tol)
+@inline function ray_error(violation, scale, objective, objective_abs, tol)
     qualifies = (objective > zero(objective)) & (objective >= tol * objective_abs)
-    return ifelse(qualifies, violation / objective, oftype(violation, Inf))
+    return ifelse(qualifies, (violation / objective) * scale, oftype(violation, Inf))
 end
 
 """
@@ -133,20 +138,21 @@ function form_candidate!(
 end
 
 """
-    primal_ray_error!!(dest, ws, scratch, d, milp, tol)
+    primal_ray_error!!(dest, ws, scratch, d, milp, cost_scale, tol)
 
 Compute the certificate error of the primal ray `d` (scaled space), column by column, into `dest`.
 The violation is measured both on the original problem and on the preconditioned one, and the
-error is the larger of the two (see [`dual_ray_error!!`](@ref)).
+error is the larger of the two (see [`dual_ray_error!!`](@ref)). It is relative to `cost_scale`, the
+`1 + ‖c‖` of [`KKTErrors`](@ref).
 
 Costs one multiplication by `A` (counted in the pass that [`infeasibility_check!`](@ref) charges
 to `stats.ray_passes`).
 """
 function primal_ray_error!!(
         dest::BatchedNumber, ws::InfeasibilityWorkspace, scratch::Scratch,
-        d::AbstractVecOrMat, milp::MILP, tol::Number,
+        d::AbstractVecOrMat, milp::MILP, cost_scale::BatchedNumber, tol::Number,
     )
-    (; c, A, lc, uc, D1, bound_scale) = milp
+    (; c, A, lc, uc, D1, bound_scale, obj_scale) = milp
     Ad = mul!(scratch.y, A, d)
     viol = @. scratch.y = primal_ray_violation(Ad, lc, uc)
     # each term is brought back to the original problem (see `kkt_errors!`): for a ray `d` of
@@ -160,14 +166,13 @@ function primal_ray_error!!(
     ws.t1 = broadcast!!(max, ws.t1, ws.t1, dest)
     ws.t2 = colsum!!(ws.t2, @. scratch.x = c * d)
     ws.t3 = colsum!!(ws.t3, @. scratch.x = abs(c * d))
-    (; obj_scale) = milp
-    return broadcast!!(dest, ws.t1, ws.t2, ws.t3, bound_scale, obj_scale) do v, o, oa, b, g
-        ray_error(v, -o / (b * g), oa / (b * g), tol)
+    return broadcast!!(dest, ws.t1, cost_scale, ws.t2, ws.t3, bound_scale, obj_scale) do v, s, o, oa, b, g
+        ray_error(v, s, -o / (b * g), oa / (b * g), tol)
     end
 end
 
 """
-    dual_ray_error!!(dest, ws, scratch, y, milp, tol)
+    dual_ray_error!!(dest, ws, scratch, y, milp, bound_norm, tol)
 
 Compute the certificate error of the dual ray `y` (scaled space), column by column, into `dest`.
 
@@ -175,11 +180,16 @@ The violation is measured both on the original problem and on the preconditioned
 `D1` and `D2`, but with the scalar rescalings undone), and the error is the larger of the two:
 a near-certificate of a badly scaled feasible LP can look exact on the original problem only.
 
+The error is relative to the bounds: to `bound_norm`, the `1 + ‖b‖` of [`KKTErrors`](@ref), for the
+constraints, plus the mean magnitude of the variable bounds that the reduced cost `r` pairs with,
+weighted by `r`. Taking the norm of all the variable bounds instead would let one large bound that
+plays no part in the certificate hide it.
+
 Costs one multiplication by `Aᵀ`.
 """
 function dual_ray_error!!(
         dest::BatchedNumber, ws::InfeasibilityWorkspace, scratch::Scratch,
-        y::AbstractVecOrMat, milp::MILP, tol::Number,
+        y::AbstractVecOrMat, milp::MILP, bound_norm::BatchedNumber, tol::Number,
     )
     (; lv, uv, At, lc, uc, D2, bound_scale, obj_scale) = milp
     # literals rather than `-one(T)` and `zero(T)`, which are traced under Reactant
@@ -194,10 +204,14 @@ function dual_ray_error!!(
     ws.t3 = colsum!!(ws.t3, @. scratch.y = bound_term_abs(y, lc, uc))
     ws.t4 = colsum!!(ws.t4, @. scratch.z = bound_term_abs(r, lv, uv))
     ws.t3 = broadcast!!(+, ws.t3, ws.t3, ws.t4)
+    ws.t5 = colnorm!!(ws.t5, @. scratch.z = inv(D2.diag) * r)
+    ws.t4 = broadcast!!(ws.t4, ws.t4, ws.t5, bound_norm, bound_scale) do ra, rn, bn, b
+        bn + ifelse(rn > zero(rn), ra / (b * rn), zero(ra))
+    end
     # back to the original problem (see `kkt_errors!`): `Aᵀy` scales like `γ` and the dual
     # objective like `β γ`
-    return broadcast!!(dest, ws.t1, ws.t2, ws.t3, bound_scale, obj_scale) do v, o, oa, b, g
-        ray_error(v / g, o / (b * g), oa / (b * g), tol)
+    return broadcast!!(dest, ws.t1, ws.t4, ws.t2, ws.t3, bound_scale, obj_scale) do v, s, o, oa, b, g
+        ray_error(v / g, s, o / (b * g), oa / (b * g), tol)
     end
 end
 
@@ -222,9 +236,11 @@ end
 
 Look for infeasibility certificates among two candidate rays, each given as a `(to, from)` pair
 (see [`ray_candidates`](@ref)), and store the errors of the best ones in
-`stats.primal_ray_error` and `stats.dual_ray_error`, and the rays themselves in `infeas.ray`.
+`stats.primal_ray_error` and `stats.dual_ray_error`, and the rays themselves in `infeas.ray`. The
+errors are relative to the scales in `stats.err`, which must be those of `milp`.
 
-Each candidate costs one multiplication by `A` and one by `Aᵀ`, i.e. one KKT pass. These two passes go to `stats.ray_passes`, not `stats.kkt_passes`:
+Each candidate costs one multiplication by `A` and one by `Aᵀ`, i.e. one KKT pass. These two
+passes go to `stats.ray_passes`, not `stats.kkt_passes`:
 the detection does not eat into `max_kkt_passes`. Does nothing at all when the detection is
 disabled (`infeasibility_tol === nothing`), a choice made from the types.
 """
@@ -233,22 +249,23 @@ function infeasibility_check!(
         (to1, from1)::Tuple, (to2, from2)::Tuple, milp::MILP, tol::Number, active,
     )
     (; ray, cand) = infeas
+    (; primal_scale, dual_scale) = stats.err
     # the rays of a frozen instance (see `active_mask`) stay those it terminated with; their
     # errors are recomputed for every column below, which leaves a frozen instance's errors
     # unchanged only because its ray is masked and the computation is deterministic
 
     form_candidate!(ray, to1, from1, milp, active)
     stats.primal_ray_error = primal_ray_error!!(
-        stats.primal_ray_error, infeas, scratch, ray.x, milp, tol
+        stats.primal_ray_error, infeas, scratch, ray.x, milp, dual_scale, tol
     )
     stats.dual_ray_error = dual_ray_error!!(
-        stats.dual_ray_error, infeas, scratch, ray.y, milp, tol
+        stats.dual_ray_error, infeas, scratch, ray.y, milp, primal_scale, tol
     )
 
     form_candidate!(cand, to2, from2, milp, true)
-    infeas.e = primal_ray_error!!(infeas.e, infeas, scratch, cand.x, milp, tol)
+    infeas.e = primal_ray_error!!(infeas.e, infeas, scratch, cand.x, milp, dual_scale, tol)
     stats.primal_ray_error = keep_better!!(ray.x, stats.primal_ray_error, cand.x, infeas.e, active)
-    infeas.e = dual_ray_error!!(infeas.e, infeas, scratch, cand.y, milp, tol)
+    infeas.e = dual_ray_error!!(infeas.e, infeas, scratch, cand.y, milp, primal_scale, tol)
     stats.dual_ray_error = keep_better!!(ray.y, stats.dual_ray_error, cand.y, infeas.e, active)
 
     stats.ray_passes += 2

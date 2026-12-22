@@ -214,7 +214,7 @@ function restart_check!(
     # `err_restart` stays valid between restarts, only the primal weight `ω` moves
     restart_stats.abs_restart = absolute!!(restart_stats.abs_restart, err_restart, ω)
 
-    return should_restart(restart_stats, iteration, algo.restart)
+    return should_restart(restart_stats, iteration, algo.restart, active_mask(state.stats))
 end
 
 """

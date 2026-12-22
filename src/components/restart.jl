@@ -70,16 +70,25 @@ instance(stats::RestartStats, i::Int) = RestartStats(
     instance_num(stats.abs_restart, i),
 )
 
+"Set the entries of the per-instance `err` which are not `active` to zero."
+zero_inactive!!(err::Number, active) = err
+zero_inactive!!(err::AbstractVector, active) = broadcast!!((e, a) -> ifelse(a, e, zero(e)), err, err, active)
+
 """
-    should_restart(stats, iteration, params)
+    should_restart(stats, iteration, params, active = true)
 
 Decide whether the whole batch restarts, based on an aggregate of the per-column fixed-point residuals.
 
 Since every instance of the batch restarts at the same time, the three usual criteria (sufficient decay, necessary decay without local progress, long inner loop) are applied to `params.batch_aggregation` (the mean by default) of the per-column absolute KKT errors instead of requiring each column to agree.
+
+The errors of the instances which are not `active` count as zero: they no longer change, so the large error of an infeasible instance would otherwise hide the progress of the others. This overwrites them in `stats`.
 """
 function should_restart(
-        stats::RestartStats, iteration::IterationCounter, params::RestartParameters,
+        stats::RestartStats, iteration::IterationCounter, params::RestartParameters, active = true,
     )
+    stats.abs_candidate = zero_inactive!!(stats.abs_candidate, active)
+    stats.abs_candidate_last = zero_inactive!!(stats.abs_candidate_last, active)
+    stats.abs_restart = zero_inactive!!(stats.abs_restart, active)
     (; abs_candidate, abs_candidate_last, abs_restart) = stats
     (; sufficient_decay, necessary_decay, artificial_decay, batch_aggregation) = params
     (; inner, total) = iteration
