@@ -505,18 +505,24 @@ Another split of the reduced cost can make the dual objective of an optimal solu
 wrong, since the small multiplier it gives to a large bound counts in full.
 """
 function get_bound_multipliers(state::AbstractState, milp::MILP, algo::Algorithm)
-    if nbcons(milp) == 0
+    z = if nbcons(milp) == 0
         # the solution is read off the bounds, without running the algorithm
-        return unscaled_bound_multipliers(state.sol, milp, FiniteBounds())
+        split_reduced_cost(state.sol, milp, FiniteBounds())
     else
-        return unscaled_bound_multipliers(state.sol, milp, last(termination_rule(state, algo)))
+        final_bound_multipliers(state, milp, algo)
     end
+    return (milp.D2 \ z) ./ transpose(milp.obj_scale)
 end
 
-function unscaled_bound_multipliers(sol::PrimalDualSolution, milp::MILP, rule::BoundMultiplier)
-    (; c, At, lv, uv, D2, obj_scale) = milp
+"[`get_bound_multipliers`](@ref) in the scaled space of `milp`, after a run of the algorithm."
+function final_bound_multipliers(state::AbstractState, milp::MILP, algo::Algorithm)
+    return split_reduced_cost(state.sol, milp, last(termination_rule(state, algo)))
+end
+
+"Multipliers of the variable bounds that `rule` gives for `sol`."
+function split_reduced_cost(sol::PrimalDualSolution, milp::MILP, rule::BoundMultiplier)
+    (; c, At, lv, uv) = milp
     (; x, y) = sol
     reduced_cost = c .- At * y
-    z = bound_multipliers!(similar(reduced_cost), reduced_cost, x, lv, uv, rule)
-    return (D2 \ z) ./ transpose(obj_scale)
+    return bound_multipliers!(similar(reduced_cost), reduced_cost, x, lv, uv, rule)
 end
