@@ -204,10 +204,12 @@ end
 """
     bound_multipliers!(dest, c_At_y, x, lv, uv, rule)
 
-Multipliers of the variable bounds that `rule` (see [`BoundMultiplier`](@ref)) picks for the
-reduced costs `c_At_y`, written into `dest`.
+Return the multipliers of the variable bounds for [`kkt_errors!`](@ref): the part of the reduced
+costs `c_At_y` that the [`BoundMultiplier`](@ref) `rule` keeps at `x`, written into `dest`, or
+the multipliers of a [`GivenMultipliers`](@ref) rule.
 """
 function bound_multipliers!(dest, c_At_y, x, lv, uv, rule::BoundMultiplier)
     multiplier = reduced_cost_rule(rule)
     return @. dest = multiplier(c_At_y, x, lv, uv)
 end
+bound_multipliers!(_, _, _, _, _, rule::GivenMultipliers) = rule.z

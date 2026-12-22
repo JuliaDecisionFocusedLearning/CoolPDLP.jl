@@ -182,7 +182,7 @@ r_i = -\frac{1}{|J_i|} \sum_{j \in J_i} \left(\log|a_{ij}| + s_j\right), \qquad 
 ```
 
 and symmetrically for $s_j$ given $r$ over the nonzeros of column $j$.
-CoolPDLP alternates these two exact updates (block coordinate descent) for `curtis_reid_iter` rounds, starting from $r = s = 0$. It is off by default (`curtis_reid_iter = 0`).
+CoolPDLP alternates these two exact updates (block coordinate descent) for `curtis_reid_iter` rounds, starting from $r = s = 0$. It is off by default (`curtis_reid_iter = 0`), except in `HPRLP`.
 Only nonzero finite entries count: a row or column without any keeps the factor $1$, and the factors are clamped to $[10^{-20}, 10^{20}]$.
 Each update never increases the objective, and each needs one pass over the nonzeros.
 Curtis and Reid instead solve the normal equations of the problem by conjugate gradients, which converges faster but needs more code for the same minimizer.
@@ -207,7 +207,7 @@ D_1 = \cdots D_1^{(2)} D_1^{(1)} \qquad D_2 = D_2^{(1)} D_2^{(2)} \cdots
 
 ### Bound and objective rescaling
 
-With `bound_objective_rescaling = BoundObjectiveRescaling()` (`HPDLP` turns it on, the default elsewhere is `NoRescaling()`), the preconditioned problem is then rescaled by two numbers per instance, as in the experimental setup (Section 4.1) of
+With `bound_objective_rescaling = BoundObjectiveRescaling()` (`HPDLP` and `HPRLP` turn it on, the default elsewhere is `NoRescaling()`), the preconditioned problem is then rescaled by two numbers per instance, as in the experimental setup (Section 4.1) of
 
 > Chen, Kaihuang, Defeng Sun, Yancheng Yuan, Guojun Zhang, and Xinyuan Zhao. "HPR-LP: An implementation of an HPR method for solving linear programming." [arXiv:2408.12179](https://arxiv.org/abs/2408.12179)
 
@@ -264,6 +264,7 @@ With `bound_multiplier = FiniteBounds()` (the default, as in Applegate et al. 20
 For a problem whose variables are all boxed, the dual residual is therefore zero for every $y$, and the complementarity violation $z (x - \text{bound})$ only enters the gap, where it can cancel against $y^\top (Ax - b)$ when $x$ is infeasible.
 `bound_multiplier = ActiveBounds()` keeps a reduced cost in $z$ only where $x$ is on the matching bound and counts it in the dual residual elsewhere (`"finite"` and `"active"` through MOI).
 It is the default of `HPDLP`: its primal weight controller reads the ratio of the dual and primal residuals, which must not vanish structurally.
+`HPRLP` ignores `bound_multiplier`: its $z$ is the $\bar z$ of its splitting.
 
 ## Infeasibility detection
 
@@ -319,7 +320,7 @@ Crossed bounds ($\ell > u$) are reported as infeasible before the solve, without
 
 ## Halpern methods
 
-`HPDLP` runs the following outer loop. Write $T$ for an operator that is firmly nonexpansive in a metric $P$. Each step is reflected and anchored (Halpern):
+`HPDLP` and `HPRLP` share one outer loop. Write $T$ for an operator that is firmly nonexpansive in a metric $P$. Each step is reflected and anchored (Halpern):
 
 ```math
 z^{k+1} = \frac{k+1}{k+2} \left( (1 + \gamma) \, T(z^k) - \gamma \, z^k \right) + \frac{1}{k+2} \, z^0
@@ -354,4 +355,21 @@ This is the method of [Lu, Peng & Yang (2025)](https://arxiv.org/abs/2507.14051)
 | preconditioning | Ruiz 10 + Pock-Chambolle ($\alpha = 1$) + bound/objective rescaling, as in the paper but without its 12 geometric-mean passes |
 | ray candidates | $T(z) - z^0$, $T(z)$ |
 | active-set step size boost | not implemented |
+
+### HPRLP: HPR-LP
+
+With $T_1 = \lambda I - AA^\top$ and $\lambda \geq \lambda_{\max}(AA^\top)$, an HPR-LP step is a PDHG step. Its primal step is $\sigma$ and its dual step is $1/(\lambda\sigma)$, so the code uses $\eta = 1/\sqrt\lambda$ and $\omega = \eta/\sigma$.
+The metric $M$ of the splitting gives $\|\Delta\|_M^2 = \|\Delta x\|^2/\sigma + \sigma\lambda \|\Delta y\|^2 + 2\langle A\Delta x, \Delta y\rangle$, which is the PDHG metric above divided by $\eta$.
+The method is that of [Chen, Sun, Yuan, Zhang & Zhao (2025)](https://doi.org/10.1007/s12532-025-00292-0), and `HPRLP()` differs from the paper as follows.
+
+| | paper | `HPRLP()` |
+|---|---|---|
+| $\lambda$ | power method | 1.01 × power method (relative tolerance, absolute in the released code), grown on the fly when $\|\Delta\|_M^2 < 0$ (never for a frozen instance) |
+| $\sigma_0$ | 1 | $\|b\|/\|c\|$ of the scaled problem |
+| $\sigma$ update | $\|\Delta x\|/(\|\Delta y\|\sqrt\lambda)$ | blended in log space with the $\sigma$ of the best residual, plus a correction near $10^{-9}$; reset to 1 when $\|\Delta x\|$ or $\|\Delta y\|$ leaves $(10^{-16}, 10^{12})$, as in the paper, but not when the ratio of the relative dual and primal errors leaves $(10^{-8}, 10^8)$, as in the released code |
+| first check | rule-based | always restarts |
+| preconditioning | Ruiz 10 + Pock-Chambolle ($\alpha = 1$) + $b, c$ scaling | Curtis–Reid 20 first, as in the released code, then the same, with `BoundObjectiveRescaling()` for the $b, c$ scaling |
+| termination | every 150 steps | same |
+| dual residual | | uses $\bar z$ of the splitting |
+| infeasibility | none | ray certificates |
 
