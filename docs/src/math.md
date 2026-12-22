@@ -207,7 +207,7 @@ D_1 = \cdots D_1^{(2)} D_1^{(1)} \qquad D_2 = D_2^{(1)} D_2^{(2)} \cdots
 
 ### Bound and objective rescaling
 
-With `bound_objective_rescaling = BoundObjectiveRescaling()` (the default is `NoRescaling()`, which turns it off), the preconditioned problem is then rescaled by two numbers per instance, as in the experimental setup (Section 4.1) of
+With `bound_objective_rescaling = BoundObjectiveRescaling()` (`HPDLP` turns it on, the default elsewhere is `NoRescaling()`), the preconditioned problem is then rescaled by two numbers per instance, as in the experimental setup (Section 4.1) of
 
 > Chen, Kaihuang, Defeng Sun, Yancheng Yuan, Guojun Zhang, and Xinyuan Zhao. "HPR-LP: An implementation of an HPR method for solving linear programming." [arXiv:2408.12179](https://arxiv.org/abs/2408.12179)
 
@@ -258,7 +258,13 @@ With $\epsilon_a$ = `termination_abstol` and $\epsilon_r$ = `termination_reltol`
 where $b$ keeps the largest finite absolute bound of each constraint, $p$ and $d$ are the primal and dual objectives, and the norm is `termination_norm` (`L2Norm()` or `LInfNorm()`, `"L2"` or `"Linf"` through MOI).
 The default $\epsilon_a = \epsilon_r$ gives back the purely relative criterion $\text{error} / (1 + \text{norm}) \leq \epsilon_r$.
 Every quantity is that of the original problem, whatever the preconditioning.
-Restarts always compare errors in the $\ell_2$ norm.
+The restarts of `PDLP` always compare errors in the $\ell_2$ norm; those of the Halpern algorithms below use the norm of their own metric.
+
+With `bound_multiplier = FiniteBounds()` (the default, as in Applegate et al. 2021), the multiplier $z$ of the variable bounds is the part of the reduced cost $c - A^\top y$ whose sign a finite bound allows, wherever $x$ is.
+For a problem whose variables are all boxed, the dual residual is therefore zero for every $y$, and the complementarity violation $z (x - \text{bound})$ only enters the gap, where it can cancel against $y^\top (Ax - b)$ when $x$ is infeasible.
+`bound_multiplier = ActiveBounds()` keeps a reduced cost in $z$ only where $x$ is on the matching bound and counts it in the dual residual elsewhere (`"finite"` and `"active"` through MOI).
+It is the default of `HPDLP`: its primal weight controller reads the ratio of the dual and primal residuals, which must not vanish structurally.
+
 ## Infeasibility detection
 
 When a problem is primal or dual infeasible, PDHG has no fixed point and its iterates $z^k = (x^k, y^k)$ diverge.
@@ -310,3 +316,42 @@ The certificates are returned in `stats.ray`, in the original space: `stats.ray.
 Each check costs two more KKT passes (one product by $A$ and $A^\top$ per candidate), counted in `stats.ray_passes` rather than in `stats.kkt_passes`, so they do not count towards `max_kkt_passes`.
 With `infeasibility_tol = nothing`, the checks are skipped and the rays stay zero.
 Crossed bounds ($\ell > u$) are reported as infeasible before the solve, without a certificate.
+
+## Halpern methods
+
+`HPDLP` runs the following outer loop. Write $T$ for an operator that is firmly nonexpansive in a metric $P$. Each step is reflected and anchored (Halpern):
+
+```math
+z^{k+1} = \frac{k+1}{k+2} \left( (1 + \gamma) \, T(z^k) - \gamma \, z^k \right) + \frac{1}{k+2} \, z^0
+```
+
+where $k$ counts steps since the last restart and $z^0$ is the anchor. $T(z^k)$ is the reported point.
+Every `check_every` steps, the fixed-point residual $E = \|z - T(z)\|_P$ decides restarts. An instance restarts when either:
+
+- $E \leq \beta_{\text{suff}} E_0$, or
+- $E \leq \beta_{\text{nec}} E_0$ and $E$ grew since the last check, or
+- the inner loop is long: $k \geq \beta_{\text{art}}$ times the total number of steps.
+
+Here $E_0$ is the residual at the first step after the last restart. A restart moves both $z$ and $z^0$ to $T(z)$. In a batch, every instance restarts on its own.
+
+### HPDLP: reflected Halpern PDHG (r²HPDHG)
+
+$T$ is the PDHG step of `pdhg_update!`, with $\tau = \eta/\omega$ and $\sigma = \eta\omega$. With the sign convention of $y$ used here, its metric is $P = \begin{bmatrix} I/\tau & A^\top \\ A & I/\sigma \end{bmatrix}$, and the residual is measured as
+
+```math
+\eta \|\Delta\|_P^2 = \omega \|\Delta x\|^2 + \|\Delta y\|^2/\omega + 2\eta \langle \Delta x, A^\top \Delta y\rangle.
+```
+
+At a restart, PID control in log space sets the primal weight. The error is $e = \log(\|\Delta y\| / (\omega \|\Delta x\|))$, measured between $T(z)$ and the previous anchor. The update is $\omega \leftarrow \omega \exp(k_P e + k_I s + k_D (e - e_{\text{prev}}))$, with $s \leftarrow \zeta s + e$.
+
+This is the method of [Lu, Peng & Yang (2025)](https://arxiv.org/abs/2507.14051), whose step size $0.998/\|A\|_2$ `HPDLP()` keeps. Its other defaults are:
+
+| | `HPDLP()` |
+|---|---|
+| restart decays (suff., nec., art.) | 0.2, 0.5, 0.36 |
+| check frequency | 200 |
+| PID $(k_P, k_I, k_D, \zeta)$ | (0.99, 0.01, 0, 0.3) |
+| preconditioning | Ruiz 10 + Pock-Chambolle ($\alpha = 1$) + bound/objective rescaling, as in the paper but without its 12 geometric-mean passes |
+| ray candidates | $T(z) - z^0$, $T(z)$ |
+| active-set step size boost | not implemented |
+
