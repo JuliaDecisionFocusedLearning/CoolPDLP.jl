@@ -397,5 +397,5 @@ A point with $\tau > 0$ yields $(x, y)/\tau$. As $\tau \to 0$ with $\kappa > 0$,
 | certificate test | violation over objective, in the $\ell_\infty$ norm, on the original problem | [the test of the other algorithms](@ref "Infeasibility detection"): $\ell_2$ norm, larger of the original and preconditioned violations, relative to the bounds or costs, objective not negligible next to its terms |
 | certificates | normalized to objective $1$ | not normalized |
 
-`stats.algorithm.newton_iterations` counts the evaluations of the scalar root functions per instance. [`matrix_products`](@ref CoolPDLP.matrix_products) counts every product by $A$ or $A^\top$, including those of the restart metric and of the termination tests.
+`stats.algorithm.newton_iterations` counts the evaluations of the scalar root functions per instance. [`matrix_products`](@ref CoolPDLP.matrix_products) counts every product by $A$ or $A^\top$ after the norm estimate, including those of the restart metric and of the termination tests.
 

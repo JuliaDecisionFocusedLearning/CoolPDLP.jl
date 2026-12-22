@@ -56,6 +56,7 @@ set_attribute(model, "algorithm", CoolPDLP.HPDLP)
 | `PDLP` (default) | restarted averaged PDHG, as in PDLP and cuPDLP |
 | `HPDLP` | reflected restarted Halpern PDHG, as in cuPDLPx |
 | `HPRLP` | Halpern Peaceman–Rachford, as in HPR-LP |
+| `HSDPDLP` | reflected restarted Halpern PDHG on a homogeneous self-dual embedding, as in H-PDLP |
 
 ## Why a new package?
 
