@@ -37,8 +37,9 @@ end
 function precondition(cons::ConstraintMatrix, prec::Preconditioner)
     (; A, At) = cons
     (; D1, D2) = prec
-    A_p = D1 * A * D2
-    At_p = D2 * At * D1
+    # parenthesize so 3-arg `D1 * A * D2` does not allocate a dense intermediate
+    A_p = (D1 * A) * D2
+    At_p = (D2 * At) * D1
     return ConstraintMatrix(A_p, At_p)
 end
 

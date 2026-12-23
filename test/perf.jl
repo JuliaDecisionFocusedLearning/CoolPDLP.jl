@@ -53,3 +53,13 @@ end
         @test iteration_allocations(state, milp, algo) == 0
     end
 end
+
+@testset "Sparse preconditioning allocations" begin
+    m, n = 512, 2048
+    A = sparse(mod1.(1:n, m), 1:n, ones(n), m, n)
+    cons = CoolPDLP.ConstraintMatrix(A, sparse(transpose(A)))
+    prec = CoolPDLP.identity_preconditioner(cons)
+    CoolPDLP.precondition(cons, prec)
+    bytes = @allocated CoolPDLP.precondition(cons, prec)
+    @test bytes < m * n * sizeof(eltype(A))
+end
