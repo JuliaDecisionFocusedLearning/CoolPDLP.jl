@@ -16,6 +16,21 @@ using Test
     @test cons_p1.At ≈ cons_p2.At
 end
 
+@testset "Sparse row and column scaling" for T in (Float32, Float64)
+    A = sparse(T[1 0 -2; 0 4 0])
+    cons = CoolPDLP.ConstraintMatrix(copy(A), sparse(transpose(A)))
+    prec = CoolPDLP.Preconditioner(Diagonal(T[2, 3]), Diagonal(T[5, 7, 11]))
+    scaled = CoolPDLP.precondition(cons, prec)
+    expected = sparse(T[10 0 -44; 0 84 0])
+
+    @test scaled.A isa SparseMatrixCSC{T}
+    @test scaled.At isa SparseMatrixCSC{T}
+    @test scaled.A == expected
+    @test scaled.At == transpose(expected)
+    @test cons.A == A
+    @test cons.At == transpose(A)
+end
+
 @testset "Involution" begin
     prec = CoolPDLP.Preconditioner(Diagonal(rand(10)), Diagonal(rand(20)))
     @test (inv(prec) * prec).D1 ≈ I
