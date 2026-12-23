@@ -467,7 +467,9 @@ number is fixed, so that the search is a plain computation under Reactant.
 function optimal_sigma!!(dest::BatchedNumber, state::HPRQPState{T}) where {T}
     (; t1, t2, buf2, buf3, λ_Qv, scratch) = state
     lower, upper = log(1.0e-12), log(1.0e12)
-    middle = batched_apply!!(_ -> convert(T, (lower + upper) / 2), dest, dest)
+    # converted here rather than in the closures: some GPUs, like Apple's, cannot hold a `Float64`
+    center, ϵ = convert(T, (lower + upper) / 2), convert(T, 1.0e-12)
+    middle = batched_apply!!(_ -> center, dest, dest)
     for i in 1:SIGMA_BISECTIONS
         # half the width of the bracket on `log σ`, once halved
         width = convert(T, (upper - lower) / 2^(i + 1))
@@ -475,7 +477,6 @@ function optimal_sigma!!(dest::BatchedNumber, state::HPRQPState{T}) where {T}
         @. buf2 = buf3 * (2 + σ * λ_Qv) / (1 + σ * λ_Qv) / (1 + σ * λ_Qv)
         s = colsum!!(scratch.b1, buf2)
         middle = batched_apply!!(middle, middle, t1, t2, s) do t, a, b, s
-            ϵ = convert(T, 1.0e-12)
             slope = max(a, ϵ) - max(b, ϵ) / exp(t) / exp(t) + exp(t) * s
             ifelse(slope > zero(slope), t - width, t + width)
         end
