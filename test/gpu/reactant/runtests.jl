@@ -376,7 +376,7 @@ const REACTANT_EXT = Base.get_extension(CoolPDLP, :CoolPDLPReactantExt)
     milp, sol = preprocess(milp0, sol0, algo)
     state_r = to_rarray(initialize(milp, sol, algo; starting_time = time()); track_numbers = true)
     @test !(state_r.stats.kkt_passes isa Int)
-    @test !(state_r.iteration.inner isa Int)
+    @test !(state_r.iteration.last_restart isa Int)
     @test !(state_r.iteration.total isa Int)
 end
 

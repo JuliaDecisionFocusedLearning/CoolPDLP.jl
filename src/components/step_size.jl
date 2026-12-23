@@ -78,20 +78,26 @@ function add_stepsize!(step_sizes::StepSizes)
     return nothing
 end
 
-function reset_stepsize!(step_sizes::StepSizes)
+"""
+    reset_stepsize!(step_sizes, restart)
+
+Reset the cumulated step size of the columns where `restart` holds.
+"""
+function reset_stepsize!(step_sizes::StepSizes, restart::BatchedNumber)
     (; η_sum) = step_sizes
-    step_sizes.η_sum = broadcast!!(zero, η_sum, η_sum)
+    step_sizes.η_sum = broadcast!!((r, s) -> ifelse(r, zero(s), s), η_sum, restart, η_sum)
     return nothing
 end
 
 """
-    primal_weight_update!!(scratch, step_sizes, sol_cand, sol_restart, params)
+    primal_weight_update!!(scratch, step_sizes, restart, sol_cand, sol_restart, params)
 
-Compute the new primal weight, column by column, into `step_sizes.ω`.
+Compute the new primal weight of the columns where `restart` holds into `step_sizes.ω`, leaving the other columns as they are.
 """
 function primal_weight_update!!(
         scratch::Scratch,
         step_sizes::StepSizes,
+        restart::BatchedNumber,
         sol_cand::PrimalDualSolution,
         sol_restart::PrimalDualSolution,
         params::StepSizeParameters
@@ -101,9 +107,9 @@ function primal_weight_update!!(
     Δx = colnorm!!(scratch.b1, @. scratch.x = sol_cand.x - sol_restart.x)
     Δy = colnorm!!(scratch.b2, @. scratch.y = sol_cand.y - sol_restart.y)
     θ = primal_weight_damping
-    return broadcast!!(ω, Δx, Δy, ω) do Δx, Δy, w
+    return broadcast!!(ω, restart, Δx, Δy, ω) do r, Δx, Δy, w
         ifelse(
-            (Δx > zero_tol) & (Δy > zero_tol),
+            r & (Δx > zero_tol) & (Δy > zero_tol),
             exp(θ * log(Δy / Δx) + (1 - θ) * log(w)),
             w
         )

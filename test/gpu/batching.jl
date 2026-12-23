@@ -1,6 +1,6 @@
 using CoolPDLP
 using CoolPDLP: KKTErrors, Scratch, initialize, instance, kkt_errors!,
-    nbinstances, preprocess, relative, step!, termination_status
+    nbinstances, preprocess, relative, solve!, step!, termination_status
 using GPUArraysCore: @allowscalar
 using Random
 using Test
@@ -72,6 +72,35 @@ function test_batching(
             @test Array(state_batch.sol.y[:, i]) ≈ Array(states[i].sol.y) rtol = iterate_rtol
             @allowscalar @test instance(state_batch, i).step_sizes.ω ≈
                 states[i].step_sizes.ω
+        end
+    end
+
+    @testset "Instances restart on their own" begin
+        # a zero tolerance is never met, so every solve uses up the same budget of KKT passes
+        algo_restart = PDLP(
+            T, Int, matrix_type;
+            backend, check_every = 5, termination_reltol = 0, max_kkt_passes = 200,
+            record_error_history = false,
+        )
+        function run(milp)
+            milp_run, sol_run = preprocess(milp, PrimalDualSolution(milp), algo_restart)
+            state = initialize(milp_run, sol_run, algo_restart; starting_time = time())
+            return solve!(state, milp_run, algo_restart)
+        end
+        # a batch of its own, in which one instance restarts more often than the others
+        milps_restart, milp_batch_restart = random_milp_batch(Xoshiro(0), 20, 30, 0.4, 4)
+        state_batch = run(milp_batch_restart)
+        outer = Array(state_batch.iteration.outer)
+        # guard against a vacuous comparison: the instances must not all restart together
+        @test !allequal(outer)
+        # the rounding of a reduction depends on the backend and on the shape it reduces
+        rtol = sqrt(eps(T))
+        for (i, milp) in enumerate(milps_restart)
+            state = run(milp)
+            @test outer[i] == state.iteration.outer
+            @test Array(state_batch.sol.x[:, i]) ≈ Array(state.sol.x) rtol = rtol
+            @test Array(state_batch.sol.y[:, i]) ≈ Array(state.sol.y) rtol = rtol
+            @allowscalar @test instance(state_batch, i).step_sizes.ω ≈ state.step_sizes.ω rtol = rtol
         end
     end
 

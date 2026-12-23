@@ -1,6 +1,6 @@
 using CoolPDLP
 using CoolPDLP: KKTErrors, Scratch, initialize, instance, kkt_errors!,
-    nbinstances, prog_showvalues, relative, restart!, restart_check!, step!,
+    nbinstances, prog_showvalues, relative, restart!, restart_check!, save_last!, step!,
     termination_status
 using Random
 using Test
@@ -86,11 +86,12 @@ end
             step!(state_batch, milp_batch)
             foreach(step!, states, milps)
         end
+        # restart every instance, whatever the check decides
         restart_check!(state_batch, milp_batch, algo)
-        restart!(state_batch, algo)
+        restart!(state_batch, fill(true, NBATCH), algo)
         for i in 1:NBATCH
             restart_check!(states[i], milps[i], algo)
-            restart!(states[i], algo)
+            restart!(states[i], true, algo)
             @test instance(state_batch, i).step_sizes.ω ≈ states[i].step_sizes.ω
         end
         # guard against a vacuous comparison: the restart must actually move the weights
@@ -148,10 +149,137 @@ end
     end
 end
 
+"""
+    run_checks!(state, milp, algo, nchecks)
+
+Run the PDLP loop of `solve!` for `nchecks` restart checks, without ever terminating.
+
+Return the restart decision taken at each check.
+"""
+function run_checks!(state, milp, algo, nchecks)
+    return map(1:nchecks) do _
+        for _ in 1:(algo.generic.check_every - 1)
+            step!(state, milp)
+        end
+        save_last!(state)
+        step!(state, milp)
+        restart = restart_check!(state, milp, algo)
+        decision = copy(restart)
+        any(restart) && restart!(state, restart, algo)
+        decision
+    end
+end
+
+"Turn a single MILP into a batch of one instance."
+function one_column_batch(milp::MILP)
+    column(v) = reshape(v, :, 1)
+    return MILP(;
+        c = column(milp.c), milp.c0, lv = column(milp.lv), uv = column(milp.uv), milp.A,
+        lc = column(milp.lc), uc = column(milp.uc), milp.int_var,
+    )
+end
+
+@testset verbose = true "Instances restart on their own" begin
+    nbatch, nchecks = 4, 80
+    milps, milp_batch = random_milp_batch(Xoshiro(0), 20, 30, 0.4, nbatch)
+    algo = PDLP(; check_every = 5, record_error_history = false)
+    init(milp) = initialize(milp, PrimalDualSolution(milp), algo; starting_time = time())
+
+    state_batch = init(milp_batch)
+    decisions = stack(run_checks!(state_batch, milp_batch, algo, nchecks))
+    # guard against a vacuous comparison: at some checks, only part of the batch must restart
+    @test count(d -> any(d) && !all(d), eachcol(decisions)) > 1
+    @test !allequal(state_batch.iteration.outer)
+    @test state_batch.iteration.outer == vec(count(decisions; dims = 2))
+
+    # a batch of one instance goes through the same reductions as a larger batch, so an
+    # instance must follow there exactly the trajectory it follows in the larger batch
+    @testset "Instance $i alone in a batch" for i in 1:nbatch
+        milp = one_column_batch(milps[i])
+        state = init(milp)
+        @test decisions[i, :] == only.(run_checks!(state, milp, algo, nchecks))
+        state_i = instance(state_batch, i)
+        for name in (:sol, :sol_avg, :sol_last, :sol_avg_last, :sol_restart)
+            sol_i, sol = getfield(state_i, name), getfield(state, name)
+            @test sol_i.x == vec(sol.x)
+            @test sol_i.y == vec(sol.y)
+        end
+        @test state_i.step_sizes.η_sum == only(state.step_sizes.η_sum)
+        @test state_i.step_sizes.ω == only(state.step_sizes.ω)
+        @test state_i.iteration.outer == only(state.iteration.outer)
+        @test state_i.iteration.last_restart == only(state.iteration.last_restart)
+        @test isapprox(
+            state_i.restart_stats.err_restart, instance(state.restart_stats, 1).err_restart;
+            atol = 0, rtol = 0,
+        )
+    end
+
+    # `colnorm!!` reduces the vectors of a single solve with `LinearAlgebra.norm` and the
+    # columns of a batch with `sqrt(sum(abs2, ...))`, so the iterates only match up to rounding
+    @testset "Instance $i solved alone" for i in 1:nbatch
+        state = init(milps[i])
+        @test decisions[i, :] == run_checks!(state, milps[i], algo, nchecks)
+        state_i = instance(state_batch, i)
+        for name in (:sol, :sol_avg, :sol_last, :sol_avg_last, :sol_restart)
+            @test getfield(state_i, name) ≈ getfield(state, name)
+        end
+        @test state_i.step_sizes.η_sum ≈ state.step_sizes.η_sum
+        @test state_i.step_sizes.ω ≈ state.step_sizes.ω
+        @test state_i.iteration.outer == state.iteration.outer
+        @test state_i.iteration.last_restart == state.iteration.last_restart
+        @test state_i.restart_stats.err_restart ≈ state.restart_stats.err_restart
+    end
+end
+
+@testset "Restarting part of a batch leaves the rest untouched" begin
+    milps, milp_batch = random_milp_batch(Xoshiro(0), 20, 30, 0.4, 3)
+    algo = PDLP(; record_error_history = false)
+    state = initialize(milp_batch, PrimalDualSolution(milp_batch), algo; starting_time = time())
+    for _ in 1:NSTEPS
+        step!(state, milp_batch)
+    end
+    restart_check!(state, milp_batch, algo)
+    # one restarting instance takes its average as candidate, the other its current iterate
+    state.restart_stats.restart_from_avg .= [true, true, false]
+    before = deepcopy(state)
+    restart!(state, [true, false, true], algo)
+
+    same(sol1, sol2) = sol1.x == sol2.x && sol1.y == sol2.y
+    kept, kept_before = instance(state, 2), instance(before, 2)
+    @test same(kept.sol, kept_before.sol)
+    @test same(kept.sol_avg, kept_before.sol_avg)
+    @test same(kept.sol_restart, kept_before.sol_restart)
+    @test kept.step_sizes.η_sum == kept_before.step_sizes.η_sum
+    @test kept.step_sizes.ω == kept_before.step_sizes.ω
+    @test isapprox(
+        kept.restart_stats.err_restart, kept_before.restart_stats.err_restart;
+        atol = 0, rtol = 0,
+    )
+    @test (kept.iteration.outer, kept.iteration.last_restart) == (0, 0)
+
+    @testset "Instance $i restarts" for i in (1, 3)
+        restarted, restarted_before = instance(state, i), instance(before, i)
+        (; restart_from_avg, err_avg, err_current) = restarted_before.restart_stats
+        candidate = restart_from_avg ? restarted_before.sol_avg : restarted_before.sol
+        # guard against a vacuous comparison: the two candidates must differ
+        @test !same(restarted_before.sol_avg, restarted_before.sol)
+        @test same(restarted.sol, candidate)
+        @test same(restarted.sol_restart, candidate)
+        @test isapprox(
+            restarted.restart_stats.err_restart, restart_from_avg ? err_avg : err_current;
+            atol = 0, rtol = 0,
+        )
+        @test iszero(restarted.sol_avg.x) && iszero(restarted.sol_avg.y)
+        @test iszero(restarted.step_sizes.η_sum)
+        @test restarted.step_sizes.ω != restarted_before.step_sizes.ω
+        @test (restarted.iteration.outer, restarted.iteration.last_restart) == (1, NSTEPS)
+    end
+end
+
 @testset "Progress values summarize the batch" begin
     @test CoolPDLP.progress_value(2.5) === 2.5
-    # fixed-width values, so `mean` sits at the same column on every row
-    @test CoolPDLP.progress_value([1.0, 2.0, 3.0]) == "max 3.000e+00, mean 2.000e+00"
+    # fixed-width values, so `min` sits at the same column on every row
+    @test CoolPDLP.progress_value([1.0, 2.0, 3.0]) == "max 3.000e+00, min 1.000e+00"
 
     milps, milp_batch = random_milp_batch(Xoshiro(0), 20, 30, 0.4, NBATCH; batched = (:c,))
     algo = PDLP()
@@ -166,7 +294,7 @@ end
             else
                 # a batch shows two summary numbers rather than one value per column
                 @test value isa String
-                @test occursin("max ", value) && occursin("mean ", value)
+                @test occursin("max ", value) && occursin("min ", value)
             end
         end
     end

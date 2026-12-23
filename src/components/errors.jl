@@ -72,25 +72,35 @@ Base.copy(err::KKTErrors) = KKTErrors(
 )
 
 """
-    select_errors!!(dest, cond, err_true, err_false)
+    select_errors!!(dest, cond, from_true, err_true, err_false)
 
-Fill `dest`, column by column, with the errors of `err_true` where `cond` holds and those of `err_false` elsewhere.
+Overwrite the columns of `dest` for which `cond` holds with the errors of `err_true` where `from_true` holds and those of `err_false` elsewhere.
 """
 function select_errors!!(
-        dest::KKTErrors, cond::BatchedNumber,
+        dest::KKTErrors, cond::BatchedNumber, from_true::BatchedNumber,
         err_true::KKTErrors, err_false::KKTErrors,
     )
-    dest.primal = broadcast!!(ifelse, dest.primal, cond, err_true.primal, err_false.primal)
+    select(c, f, t, e, d) = ifelse(c, ifelse(f, t, e), d)
+    dest.primal = broadcast!!(
+        select, dest.primal, cond, from_true, err_true.primal, err_false.primal, dest.primal
+    )
     dest.primal_scale = broadcast!!(
-        ifelse, dest.primal_scale, cond, err_true.primal_scale, err_false.primal_scale
+        select, dest.primal_scale, cond, from_true,
+        err_true.primal_scale, err_false.primal_scale, dest.primal_scale,
     )
-    dest.dual = broadcast!!(ifelse, dest.dual, cond, err_true.dual, err_false.dual)
+    dest.dual = broadcast!!(
+        select, dest.dual, cond, from_true, err_true.dual, err_false.dual, dest.dual
+    )
     dest.dual_scale = broadcast!!(
-        ifelse, dest.dual_scale, cond, err_true.dual_scale, err_false.dual_scale
+        select, dest.dual_scale, cond, from_true,
+        err_true.dual_scale, err_false.dual_scale, dest.dual_scale,
     )
-    dest.gap = broadcast!!(ifelse, dest.gap, cond, err_true.gap, err_false.gap)
+    dest.gap = broadcast!!(
+        select, dest.gap, cond, from_true, err_true.gap, err_false.gap, dest.gap
+    )
     dest.gap_scale = broadcast!!(
-        ifelse, dest.gap_scale, cond, err_true.gap_scale, err_false.gap_scale
+        select, dest.gap_scale, cond, from_true,
+        err_true.gap_scale, err_false.gap_scale, dest.gap_scale,
     )
     return dest
 end
