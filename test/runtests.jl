@@ -23,7 +23,8 @@ elseif GROUP == "metal"
     Pkg.add("Metal")
 elseif GROUP == "Reactant"
     # Reactant compiles KernelAbstractions kernels through CUDA.jl, on any backend
-    Pkg.add(["CUDA", "Reactant"])
+    # NNlib provides the gather and scatter of the min-cost-flow test
+    Pkg.add(["CUDA", "NNlib", "Reactant"])
 elseif GROUP == "OpenCL"
     Pkg.add(name = "OpenCL", version = "1")
 end
