@@ -8,6 +8,21 @@ A new algorithm is an abstract subtype `A` of `AbstractAlgorithmKind`, which may
 abstract type AbstractAlgorithmKind end
 
 """
+    AbstractCrossover
+
+Post-processing of the scaled point once PDLP has stopped `OPTIMAL`.
+Pass a concrete one as the `crossover` keyword of [`PDLP`](@ref) or [`PDHG`](@ref).
+"""
+abstract type AbstractCrossover end
+
+"""
+    NoCrossover()
+
+Default: `solve` returns the PDLP point as is.
+"""
+struct NoCrossover <: AbstractCrossover end
+
+"""
     Algorithm{A <: AbstractAlgorithmKind}
 
 # Fields
@@ -22,6 +37,7 @@ struct Algorithm{
         R <: RestartParameters,
         G <: GenericParameters,
         T <: TerminationParameters,
+        K <: AbstractCrossover,
         X,
     }
     conversion::C
@@ -30,6 +46,7 @@ struct Algorithm{
     restart::R
     generic::G
     termination::T
+    crossover::K
     "parameters that only algorithm `A` reads, built by [`specific_parameters`](@ref)"
     specific::X
 
@@ -40,15 +57,17 @@ struct Algorithm{
             restart::R,
             generic::G,
             termination::T,
+            crossover::K,
             specific::X,
-        ) where {A <: AbstractAlgorithmKind, C, P, S, R, G, T, X}
-        return new{A, C, P, S, R, G, T, X}(
+        ) where {A <: AbstractAlgorithmKind, C, P, S, R, G, T, K, X}
+        return new{A, C, P, S, R, G, T, K, X}(
             conversion,
             preconditioning,
             step_size,
             restart,
             generic,
             termination,
+            crossover,
             specific,
         )
     end
@@ -101,6 +120,8 @@ specific_parameters(::Type{<:AbstractAlgorithmKind}, ::Type) = NoParameters()
         termination_norm = L2Norm(),
         max_kkt_passes = 10^5,
         time_limit = Inf,
+        # opt-in, e.g. `SpiralCrossover{T}()`; runs only after an OPTIMAL solve
+        crossover::AbstractCrossover = NoCrossover(),
         # specific to algorithm `A`, see `specific_parameters`
         kwargs...
     )
@@ -143,6 +164,7 @@ function Algorithm{A}(
         termination_norm = L2Norm(),
         max_kkt_passes = 10^5,
         time_limit = Inf,
+        crossover::AbstractCrossover = NoCrossover(),
         kwargs...
     ) where {A <: AbstractAlgorithmKind, T, Ti, M, B}
 
@@ -188,12 +210,13 @@ function Algorithm{A}(
         restart,
         generic,
         termination,
+        crossover,
         specific,
     )
 end
 
 function Base.show(io::IO, algo::Algorithm{A}) where {A}
-    (; conversion, preconditioning, step_size, restart, generic, termination, specific) = algo
+    (; conversion, preconditioning, step_size, restart, generic, termination, crossover, specific) = algo
     return print(
         io, """
         $(nameof(A)) algorithm:
@@ -203,6 +226,7 @@ function Base.show(io::IO, algo::Algorithm{A}) where {A}
         - $restart
         - $generic
         - $termination
+        - $crossover
         - $specific"""
     )
 end
@@ -284,6 +308,15 @@ function solve(
     trivial_solve = nbcons(milp) == 0 && try_solve_noconstraints!(state, milp, algo)
     if !trivial_solve
         solve!(state, milp, algo)
+    end
+    # Opt-in crossover on the scaled point, outside `solve!` (which stays allocation-free).
+    # Skipped after a trivial solve (no constraint row) and inside a Reactant trace: the host
+    # QR is not traceable, and `termination_status` must not run inside a compilation.
+    if !trivial_solve && !within_compile() && !(algo.crossover isa NoCrossover)
+        remain = algo.generic.time_limit - state.stats.time_elapsed
+        if termination_status(state.stats) == MOI.OPTIMAL && remain > 0
+            run_crossover!(state, milp, algo, remain)
+        end
     end
     return get_solution(state, milp), state.stats
 end

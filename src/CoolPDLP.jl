@@ -15,11 +15,11 @@ using QPSReader: QPSData, VTYPE_Binary, VTYPE_Integer, readqps
 using StableRNGs: StableRNG
 
 # standard libraries
-using LinearAlgebra: LinearAlgebra, Diagonal, axpby!, diag, dot, mul!, norm
+using LinearAlgebra: LinearAlgebra, ColumnNorm, Diagonal, axpby!, axpy!, diag, dot, lu, mul!, norm, qr, rank
 using Logging: NullLogger, with_logger
 using Printf: @sprintf
 using Random: Random, randn!
-using SparseArrays: SparseArrays, SparseMatrixCSC, AbstractSparseMatrix, findnz, nnz, nonzeros, nzrange, rowvals, sparse, sprandn
+using SparseArrays: SparseArrays, SparseMatrixCSC, AbstractSparseMatrix, findnz, nnz, nonzeros, nzrange, rowvals, sparse, spdiagm, sprandn
 
 include("public.jl")
 
@@ -32,6 +32,7 @@ include("public.jl")
     include("utils/mat_csr.jl")
     include("utils/mat_ell.jl")
     include("utils/linalg.jl")
+    include("utils/ols.jl")
     include("utils/test.jl")
     include("utils/batching.jl")
 
@@ -54,6 +55,11 @@ include("public.jl")
     include("algorithms/common.jl")
     include("algorithms/pdhg.jl")
     include("algorithms/pdlp.jl")
+    include("algorithms/crossover.jl")
+    # the spiral crossover components need `SpiralCrossover` from `algorithms/crossover.jl`
+    include("components/crossover/spiral_state.jl")
+    include("components/crossover/spiral_push.jl")
+    include("components/crossover/spiral_basis.jl")
 end
 
 include("MOI_wrapper.jl")
@@ -68,7 +74,9 @@ export PrimalDualSolution
 
 export preprocess, initialize, solve, solve!
 export PDHG, PDLP
+export NoCrossover, SpiralCrossover, crossover!
 export TerminationNorm, L2Norm, LInfNorm
+@public AbstractCrossover
 @public Algorithm, AbstractAlgorithmKind, specific_parameters, NoParameters
 @public KKTErrors, relative
 @public termination_status
