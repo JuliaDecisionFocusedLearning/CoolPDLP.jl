@@ -80,6 +80,8 @@ specific_parameters(::Type{<:AbstractAlgorithmKind}, ::Type) = NoParameters()
         # preconditioning
         chambolle_pock_alpha = 1.0,
         ruiz_iter = 10,
+        curtis_reid_iter = 0,
+        bound_objective_rescaling = NoRescaling(),
         # step sizes
         invnorm_scaling = 0.9,
         primal_weight_damping = 0.5,
@@ -112,6 +114,9 @@ The algorithm stops when, for every instance, the KKT errors meet
 [`termination_margin!!`](@ref)), with the residuals measured in the norm `termination_norm`
 (a [`TerminationNorm`](@ref)). The default `termination_abstol = termination_reltol`
 is the purely relative criterion `error / (1 + norm) ≤ termination_reltol`.
+
+The preconditioning stages and the bound and objective rescaling are described on the math page
+of the documentation.
 """
 function Algorithm{A}(
         # conversion
@@ -122,6 +127,8 @@ function Algorithm{A}(
         # preconditioning
         chambolle_pock_alpha = 1.0,
         ruiz_iter = 10,
+        curtis_reid_iter = 0,
+        bound_objective_rescaling = NoRescaling(),
         # step sizes
         invnorm_scaling = 0.9,
         primal_weight_damping = 0.5,
@@ -151,7 +158,9 @@ function Algorithm{A}(
     )
     preconditioning = PreconditioningParameters(;
         chambolle_pock_alpha = _T(chambolle_pock_alpha),
-        ruiz_iter
+        ruiz_iter,
+        curtis_reid_iter,
+        bound_objective_rescaling,
     )
     step_size = StepSizeParameters(;
         invnorm_scaling = _T(invnorm_scaling),
