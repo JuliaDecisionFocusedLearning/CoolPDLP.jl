@@ -86,13 +86,13 @@ function solve!(
     must_terminate = false
     @trace while !must_terminate
         @trace for _ in 1:(algo.generic.check_every - 1)
-            step!(state, milp)
+            step!(state, milp, algo)
             next_progress!(prog, state)
         end
         # the infeasibility check compares with the iterate before the last step, so only that
         # step needs it saved
         save_last!(state, algo.termination.infeasibility_tol)
-        step!(state, milp)
+        step!(state, milp, algo)
         next_progress!(prog, state)
         must_terminate = termination_check!(state, milp, algo)
     end
@@ -124,6 +124,7 @@ ray_candidates(state::PDHGState) = ((state.sol, state.sol_last), (state.sol, not
 function step!(
         state::PDHGState{T, V},
         milp::MILP{T},
+        ::Algorithm{PDHG},
     ) where {T, V}
     (; sol, step_sizes, scratch) = state
     pdhg_update!(sol, scratch, step_sizes, milp, active_mask(state.stats))

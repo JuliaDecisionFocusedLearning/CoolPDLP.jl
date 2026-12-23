@@ -13,10 +13,10 @@ using Test
     @testset "batch size $(nbinstances(milp))" for milp in (milps[1], milp_batch)
         state = initialize(milp, PrimalDualSolution(milp), algo; starting_time = time())
         for _ in 1:19
-            step!(state, milp)
+            step!(state, milp, algo)
         end
         save_last!(state)
-        step!(state, milp)
+        step!(state, milp, algo)
         restart_check!(state, milp, algo)
 
         (; restart_stats) = state

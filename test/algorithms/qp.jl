@@ -29,11 +29,12 @@ function highs_solution(milp::MILP)
     return JuMP.value.(x), JuMP.objective_value(model)
 end
 
-algname(algo::CoolPDLP.Algorithm{A}) where {A} = "$A"
+algname(algo::CoolPDLP.Algorithm{A}) where {A} = algo.specific == CoolPDLP.PDLPParameters(true) ? "$A with momentum" : "$A"
 
 qp_algorithms(; kwargs...) = (
     PDHG(; termination_reltol = 1.0e-6, max_kkt_passes = 10^6, kwargs...),
     PDLP(; termination_reltol = 1.0e-6, max_kkt_passes = 10^6, kwargs...),
+    PDLP(; termination_reltol = 1.0e-6, max_kkt_passes = 10^6, quadratic_momentum = true, kwargs...),
     HPDLP(; termination_reltol = 1.0e-6, max_kkt_passes = 10^6, kwargs...),
 )
 
@@ -153,6 +154,7 @@ end
         tol = T == Float32 ? 1.0e-3 : 1.0e-6
         for algo in (
                 PDLP(T, Int, M; backend, termination_reltol = tol),
+                PDLP(T, Int, M; backend, termination_reltol = tol, quadratic_momentum = true),
                 HPDLP(T, Int, M; backend, termination_reltol = tol),
             )
             sol, stats = solve(milp, algo)
@@ -217,6 +219,60 @@ end
             _, stats_i = solve(singles[i], algo)
             @test Array(stats.instance_kkt_passes)[i] == stats_i.kkt_passes
         end
+    end
+end
+
+"""
+    pdqp_steps(milp, ω, norm_A, norm_Q, scaling, nsteps)
+
+Reference implementation of `nsteps` steps of PDQP (Lu & Yang, 2023) from zero, out of place, on one
+instance: return the current and the aggregate iterates.
+"""
+function pdqp_steps(milp, ω, norm_A, norm_Q, scaling, nsteps)
+    (; c, Q, lv, uv, A, lc, uc) = milp
+    x, y = zero(c), zero(lc)
+    x_agg, y_agg = x, y
+    for k in 0:(nsteps - 1)
+        weight = 1 / (1 + k / 2)
+        η = scaling * (k + 2) / (norm_Q / ω + sqrt((k + 2)^2 * norm_A^2 + norm_Q^2 / ω^2))
+        τ, σ = η / ω, η * ω
+        x_md = (1 - weight) * x_agg + weight * x
+        x_new = clamp.(x - τ * (c + Q * x_md - A' * y), lv, uv)
+        A_xdiff = A * (x_new + k / (k + 1) * (x_new - x))
+        y = y - σ * A_xdiff - σ * clamp.(y / σ - A_xdiff, -uc, -lc)
+        x = x_new
+        x_agg = (1 - weight) * x_agg + weight * x
+        y_agg = (1 - weight) * y_agg + weight * y
+    end
+    return (; x, y, x_agg, y_agg)
+end
+
+@testset "The momentum steps are those of PDQP" begin
+    rng = StableRNG(5)
+    shared = random_qp(rng, 10, 15)
+    # rescaling gives every instance its own scale of `Q`, hence its own step sizes
+    cs = [q * randn(rng, 15) for q in (0.1, 1.0, 10.0)]
+    qps = map(c -> MILP(; c, shared.Q, shared.lv, shared.uv, shared.A, shared.lc, shared.uc), (cs[2], stack(cs)))
+    algo = PDLP(; quadratic_momentum = true, bound_objective_rescaling = CoolPDLP.BoundObjectiveRescaling())
+    @testset "batch size $(CoolPDLP.nbinstances(qp))" for qp in qps
+        milp, sol = preprocess(qp, PrimalDualSolution(qp), algo)
+        state = CoolPDLP.initialize(milp, sol, algo; starting_time = 0.0)
+        (; ω, norm_A, norm_Q) = state.step_sizes
+        nb = CoolPDLP.nbinstances(qp)
+        @test nb == 1 || allunique(norm_Q)
+        for nsteps in 1:10
+            CoolPDLP.step!(state, milp, algo)
+            for i in 1:nb
+                ref = pdqp_steps(nb == 1 ? milp : instance(milp, i), ω[i], norm_A, norm_Q[i], algo.step_size.invnorm_scaling, nsteps)
+                @test state.sol.x[:, i] ≈ ref.x
+                @test state.sol.y[:, i] ≈ ref.y
+                @test state.sol_avg.x[:, i] ≈ ref.x_agg
+                @test state.sol_avg.y[:, i] ≈ ref.y_agg
+            end
+        end
+        # guard against a vacuous comparison: the constraints and the bounds must matter
+        @test !iszero(state.sol.y)
+        @test any(state.sol.x .== milp.lv) || any(state.sol.x .== milp.uv)
     end
 end
 

@@ -410,3 +410,22 @@ Files are checked for negative $2 \times 2$ principal minors only, and JuMP mode
 
 An algorithm that does not support quadratic objectives (see [`CoolPDLP.supports_quadratic`](@ref)) throws an `ArgumentError` on a quadratic program.
 
+With `PDLP(; quadratic_momentum = true)`, each step follows [PDQP](https://arxiv.org/abs/2311.07710). At step $k$ of a restart cycle, with $\beta = 2 / (k + 2)$ and $\theta = k / (k + 1)$,
+
+```math
+\begin{aligned}
+x_{md} &= (1 - \beta) \bar{x} + \beta x \\
+x^+ &= \mathrm{proj}_{[\ell_v, u_v]}(x - \tau (c + Q x_{md} - A^\top y)) \\
+y^+ &= y - \sigma A \hat{x} - \sigma \, \mathrm{proj}_{[-u_c, -\ell_c]}(y / \sigma - A \hat{x}), \quad \hat{x} = x^+ + \theta (x^+ - x) \\
+(\bar{x}, \bar{y}) &\leftarrow (1 - \beta) (\bar{x}, \bar{y}) + \beta (x^+, y^+)
+\end{aligned}
+```
+
+and the step size grows towards $1 / \|A\|$ within the cycle, since the linearization only sees $\beta \|Q\|$:
+
+```math
+\eta = \frac{k + 2}{\|Q\|/\omega + \sqrt{(k + 2)^2 \|A\|^2 + \|Q\|^2/\omega^2}}
+```
+
+times `invnorm_scaling`. The rest is that of `PDLP()`, not of PDQP: the restart criterion, the update of the primal weight, the preconditioning and the termination test, which only looks at the current iterate and not at the average $\bar{x}$.
+The momentum is not the default: it solves some problems on which `PDLP()` stalls, but needs more steps on most of the others.

@@ -84,8 +84,8 @@ end
         # the initial primal weight can be trivial, so also compare after a restart moved it
         ω_init = copy(state_batch.step_sizes.ω)
         for _ in 1:NSTEPS
-            step!(state_batch, milp_batch)
-            foreach(step!, states, milps)
+            step!(state_batch, milp_batch, algo)
+            foreach((state, milp) -> step!(state, milp, algo), states, milps)
         end
         restart_check!(state_batch, milp_batch, algo)
         restart!(state_batch, milp_batch, algo)
@@ -106,9 +106,9 @@ end
                 initialize(milps[i], copy(sols[i]), algo; starting_time = time())
             end
             for _ in 1:NSTEPS
-                step!(state_batch, milp_batch)
+                step!(state_batch, milp_batch, algo)
                 for i in 1:NBATCH
-                    step!(states[i], milps[i])
+                    step!(states[i], milps[i], algo)
                 end
             end
             # guard against a vacuous comparison: no two instances should coincide

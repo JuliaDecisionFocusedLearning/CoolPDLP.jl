@@ -313,10 +313,10 @@ end
 
 # a quadratic objective adds products by `Q` to the steps and the KKT errors; with dense
 # matrices, a sparse `Q` stays in the CSR format of this package (see `convert_matrix`)
-const QP_ALGORITHMS = (PDHG, PDLP, HPDLP)
+const QP_ALGORITHMS = ((PDHG, (;)), (PDLP, (;)), (PDLP, (; quadratic_momentum = true)), (HPDLP, (;)))
 qp0 = MILP(read_instance(MarosMeszaros, "HS21")[1])
 
-@testset verbose = true "Quadratic program with $A and $M" for A in QP_ALGORITHMS,
+@testset verbose = true "Quadratic program with $A, $options and $M" for (A, options) in QP_ALGORITHMS,
         M in (Matrix, GPUSparseMatrixCSR)
 
     algo = CoolPDLP.Algorithm{A}(
@@ -330,6 +330,7 @@ qp0 = MILP(read_instance(MarosMeszaros, "HS21")[1])
         check_every = 50,
         record_error_history = false,
         show_progress = false,
+        options...,
     )
     state, state_r = solve_plain_and_compiled(algo, qp0, PrimalDualSolution(qp0))
     # HS21 is solved exactly: its multiplier and gap are zero in the plain run, and rounding

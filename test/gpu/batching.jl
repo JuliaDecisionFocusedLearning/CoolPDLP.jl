@@ -63,9 +63,9 @@ function test_batching(
             initialize(milp_single, copy(sol_single), algo; starting_time = time())
         end
         for _ in 1:50
-            step!(state_batch, milp_dev)
+            step!(state_batch, milp_dev, algo)
             for (i, state) in enumerate(states)
-                step!(state, singles[i][1])
+                step!(state, singles[i][1], algo)
             end
         end
         for i in 1:nbatch
