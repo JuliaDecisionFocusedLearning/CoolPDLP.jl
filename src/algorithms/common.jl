@@ -290,6 +290,20 @@ Initialize the appropriate state for solving `milp` starting from `sol` with the
 function initialize end
 
 """
+    supports_quadratic(algo)
+
+Whether `algo` solves quadratic programs, `false` unless its algorithm declares otherwise.
+[`solve`](@ref) throws an `ArgumentError` on a quadratic program otherwise.
+"""
+supports_quadratic(::Algorithm) = false
+
+function check_supports_quadratic(milp::MILP, algo::Algorithm{A}) where {A}
+    isquadratic(milp.Q) && !supports_quadratic(algo) &&
+        throw(ArgumentError("$(nameof(A)) only solves linear programs"))
+    return nothing
+end
+
+"""
     solve(milp, sol, algo)
     solve(milp, algo)
 
@@ -316,12 +330,15 @@ function solve_state(
         sol_init_cpu::PrimalDualSolution,
         algo::Algorithm
     )
+    check_supports_quadratic(milp_init_cpu, algo)
+    check_symmetric(milp_init_cpu.Q)
     starting_time = current_time()
     milp, sol = preprocess(milp_init_cpu, sol_init_cpu, algo)
     state = initialize(milp, sol, algo; starting_time)
+    # with a quadratic objective, the box-constrained optimum cannot be read off the data
     trivial_solve = (
         try_solve_crossed_bounds!(state, milp) ||
-            (nbcons(milp) == 0 && try_solve_noconstraints!(state, milp, algo))
+            (nbcons(milp) == 0 && !isquadratic(milp.Q) && try_solve_noconstraints!(state, milp, algo))
     )
     if !trivial_solve
         solve!(state, milp, algo)
@@ -508,7 +525,7 @@ Another split of the reduced cost can make the dual objective of an optimal solu
 wrong, since the small multiplier it gives to a large bound counts in full.
 """
 function get_bound_multipliers(state::AbstractState, milp::MILP, algo::Algorithm)
-    z = if nbcons(milp) == 0
+    z = if nbcons(milp) == 0 && !isquadratic(milp.Q)
         # the solution is read off the bounds, without running the algorithm
         split_reduced_cost(state.sol, milp, FiniteBounds())
     else
@@ -524,8 +541,8 @@ end
 
 "Multipliers of the variable bounds that `rule` gives for `sol`."
 function split_reduced_cost(sol::PrimalDualSolution, milp::MILP, rule::BoundMultiplier)
-    (; c, At, lv, uv) = milp
+    (; c, At, Q, lv, uv) = milp
     (; x, y) = sol
-    reduced_cost = c .- At * y
+    reduced_cost = .-subtract_quadratic_gradient!(At * y .- c, Q, x)
     return bound_multipliers!(similar(reduced_cost), reduced_cost, x, lv, uv, rule)
 end

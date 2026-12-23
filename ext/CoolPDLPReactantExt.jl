@@ -13,6 +13,7 @@ using Reactant: Reactant, @reactant_overlay
 # tracking: their values are baked into the compiled program.
 const Structural = Union{
     CoolPDLP.GPUSparseMatrix, CoolPDLP.GenericParameters, CoolPDLP.ConversionParameters,
+    CoolPDLP.ZeroMatrix,
 }
 
 function Reactant.traced_type_inner(

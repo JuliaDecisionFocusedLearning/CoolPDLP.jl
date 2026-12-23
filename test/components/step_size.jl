@@ -1,5 +1,5 @@
 using CoolPDLP
-using CoolPDLP: fixed_stepsize, initialize, primal_weight_update!!
+using CoolPDLP: initial_stepsize, initialize, primal_weight_update!!
 using LinearAlgebra
 using SparseArrays
 using Random
@@ -12,14 +12,14 @@ using Test
         c = [1.0, -1.0], lv = [0.0, 0.0], uv = [1.0, 1.0],
         A = spzeros(0, 2), lc = Float64[], uc = Float64[],
     )
-    @test isfinite(fixed_stepsize(milp_no_rows, PDLP().step_size))
+    @test isfinite(initial_stepsize(milp_no_rows, 1.0, PDLP().step_size).η)
 
     # an all-zero `A` with actual rows has the same zero spectral norm
     milp_zero_A = MILP(;
         c = [1.0, -1.0], lv = [0.0, 0.0], uv = [1.0, 1.0],
         A = spzeros(2, 2), lc = [-Inf, -Inf], uc = [Inf, Inf],
     )
-    @test isfinite(fixed_stepsize(milp_zero_A, PDLP().step_size))
+    @test isfinite(initial_stepsize(milp_zero_A, 1.0, PDLP().step_size).η)
 end
 
 @testset "Primal weight left alone without movement" begin

@@ -15,7 +15,7 @@ using QPSReader: QPSData, VTYPE_Binary, VTYPE_Integer, readqps
 using StableRNGs: StableRNG
 
 # standard libraries
-using LinearAlgebra: LinearAlgebra, Bidiagonal, Diagonal, axpby!, diag, dot, mul!, norm
+using LinearAlgebra: LinearAlgebra, Bidiagonal, Diagonal, Hermitian, Symmetric, axpby!, cholesky, diag, dot, issuccess, issymmetric, mul!, norm
 using Logging: NullLogger, with_logger
 using Printf: @sprintf
 using Random: Random
@@ -34,6 +34,7 @@ include("public.jl")
     include("utils/linalg.jl")
     include("utils/test.jl")
     include("utils/batching.jl")
+    include("utils/quadratic.jl")
 
     include("problems/milp.jl")
     include("problems/access.jl")
