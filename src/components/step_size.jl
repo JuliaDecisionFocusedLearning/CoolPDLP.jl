@@ -28,8 +28,9 @@ end
 function fixed_stepsize(milp::MILP{T}, params::StepSizeParameters) where {T}
     (; A, At) = milp
     (; invnorm_scaling, spectral_norm_reltol, spectral_norm_maxiter, spectral_norm_restart) = params
+    # with vectors in `T`, on `A` as the iterations use it (possibly rounded to a lower precision)
     norm = spectral_norm(
-        A, At;
+        A, At, T;
         reltol = spectral_norm_reltol, maxiter = spectral_norm_maxiter, restart = spectral_norm_restart,
     )
     # a zero spectral norm (no constraint rows, or an all-zero `A`) means `A'y` never

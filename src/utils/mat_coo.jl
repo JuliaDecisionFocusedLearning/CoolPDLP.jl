@@ -64,22 +64,22 @@ end
         c::StridedVector{T},
         A_rowval::DenseVector{Ti},
         A_colval::DenseVector{Ti},
-        A_nzval::DenseVector{T},
+        A_nzval::DenseVector,
         b::StridedVector{T},
         α::Number,
     ) where {T, Ti}
     k = @index(Global, Linear)
     i, j, v = A_rowval[k], A_colval[k], A_nzval[k]
-    Atomix.@atomic c[i] += α * v * b[j]
+    Atomix.@atomic c[i] += α * (v * b[j])
 end
 
 function sparse_mul!(
         c::StridedVector{T},
-        A::GPUSparseMatrixCOO{T, Ti},
+        A::GPUSparseMatrixCOO,
         b::StridedVector{T},
         α::Number,
         β::Number
-    ) where {T <: Number, Ti}
+    ) where {T <: Number}
     check_mul_dims(c, A, b)
     backend = common_backend(c, A, b)
     kernel! = spmv_coo!(backend)
@@ -100,18 +100,18 @@ end
         c::DenseMatrix{T},
         A_rowval::DenseVector{Ti},
         A_colval::DenseVector{Ti},
-        A_nzval::DenseVector{T},
+        A_nzval::DenseVector,
         b::DenseMatrix{T},
         α::Number,
     ) where {T, Ti}
     k, batch_idx = @index(Global, NTuple)
     i, j, v = A_rowval[k], A_colval[k], A_nzval[k]
-    Atomix.@atomic c[i, batch_idx] += α * v * b[j, batch_idx]
+    Atomix.@atomic c[i, batch_idx] += α * (v * b[j, batch_idx])
 end
 
 function sparse_mul!(
         c::DenseMatrix{T},
-        A::GPUSparseMatrixCOO{T},
+        A::GPUSparseMatrixCOO,
         b::DenseMatrix{T},
         α::Number,
         β::Number;

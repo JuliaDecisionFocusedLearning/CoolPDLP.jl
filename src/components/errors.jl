@@ -71,6 +71,14 @@ Base.copy(err::KKTErrors) = KKTErrors(
     copy(err.gap_scale),
 )
 
+"Copy `src` into `dest`, whose vectors may live on another backend."
+function copy_errors!!(dest::KKTErrors, src::KKTErrors)
+    return KKTErrors(ntuple(i -> copy_num!!(getfield(dest, i), getfield(src, i)), Val(6))...)
+end
+
+copy_num!!(::T, src::T) where {T <: Number} = src
+copy_num!!(dest::AbstractVector, src::AbstractVector) = copyto!(dest, src)
+
 """
     select_errors!!(dest, cond, err_true, err_false)
 

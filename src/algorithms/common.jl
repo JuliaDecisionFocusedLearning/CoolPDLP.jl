@@ -75,7 +75,8 @@ specific_parameters(::Type{<:AbstractAlgorithmKind}, ::Type) = NoParameters()
         # conversion
         _T::Type{T} = Float64,
         ::Type{Ti} = Int,
-        ::Type{M} = SparseMatrixCSC;
+        ::Type{M} = SparseMatrixCSC,
+        ::Type{Tm} = _T;
         backend::B = CPU(),
         # preconditioning
         chambolle_pock_alpha = 1.0,
@@ -113,12 +114,24 @@ The algorithm stops when, for every instance, the KKT errors meet
 [`termination_margin!!`](@ref)), with the residuals measured in the norm `termination_norm`
 (a [`TerminationNorm`](@ref)). The default `termination_abstol = termination_reltol`
 is the purely relative criterion `error / (1 + norm) ≤ termination_reltol`.
+
+`Tm` stores the matrices in another precision than `T` (experimental mixed precision, see the
+math page), and may not be wider than `T`. The iterations then only see the rounded matrices, so
+[`solve`](@ref) measures the errors again with the original ones at the end.
+
+With mixed precision, preconditioning happens on the CPU in the precision of the input vectors, before
+the matrices are rounded. The products by `SparseMatrixCSC`, `GPUSparseMatrixCOO`,
+`GPUSparseMatrixCSR` and `GPUSparseMatrixELL` read the matrix in `Tm` and accumulate in `T`, which
+reduces the bytes read per nonzero (by a quarter with `Int` indices and `Tm = Float32`, a third
+with `Int32` indices). cuSPARSE matrices with an element type other than `T` are untested. The
+spectral norm estimate of the step size runs with vectors in `T`, on the rounded matrix.
 """
 function Algorithm{A}(
         # conversion
         _T::Type{T} = Float64,
         ::Type{Ti} = Int,
-        ::Type{M} = SparseMatrixCSC;
+        ::Type{M} = SparseMatrixCSC,
+        ::Type{Tm} = _T;
         backend::B = CPU(),
         # preconditioning
         chambolle_pock_alpha = 1.0,
@@ -146,10 +159,14 @@ function Algorithm{A}(
         max_kkt_passes = 10^5,
         time_limit = Inf,
         kwargs...
-    ) where {A <: AbstractAlgorithmKind, T, Ti, M, B}
+    ) where {A <: AbstractAlgorithmKind, T, Ti, M, B, Tm}
 
+    # the products by the matrices are stored in `T`, which must be able to hold them
+    promote_type(T, Tm) === T || throw(
+        ArgumentError("Matrix element type $Tm does not promote to the vector element type $T")
+    )
     conversion = ConversionParameters(
-        T, Ti, M; backend,
+        T, Ti, M, Tm; backend,
     )
     preconditioning = PreconditioningParameters(;
         chambolle_pock_alpha = _T(chambolle_pock_alpha),
@@ -249,9 +266,11 @@ function preprocess(
         sol_init_cpu::PrimalDualSolution,
         algo::Algorithm,
     )
-    # on CPU
-    prec = pdlp_preconditioner(milp_init_cpu, algo.preconditioning)
-    milp_cpu = precondition(milp_init_cpu, prec)
+    # on CPU, in the precision of the vectors: the scaled `A` and `At` would otherwise be rounded
+    # differently, and no longer be the transpose of each other
+    milp_wide = widen_matrices(milp_init_cpu)
+    prec = pdlp_preconditioner(milp_wide, algo.preconditioning)
+    milp_cpu = precondition(milp_wide, prec)
     sol_cpu = precondition(sol_init_cpu, prec)
 
     # moving to GPU
@@ -275,6 +294,11 @@ function initialize end
 Solve the continuous relaxation of `milp` starting from solution `sol` using the algorithm defined by `algo`.
 
 Return a couple `(sol, stats)` where `sol` is the last solution and `stats` contains convergence information.
+
+With mixed precision, `stats.err` is measured on the original problem, while the iterations and
+`stats.error_history` only see the matrices rounded to a lower precision (see
+[`check_unrounded!`](@ref)). If the solve converged on the rounded problem but `sol` misses the
+tolerance on the original one, the status is `MOI.ALMOST_OPTIMAL`, with a warning.
 """
 function solve(
         milp_init_cpu::MILP,
@@ -288,7 +312,38 @@ function solve(
     if !trivial_solve
         solve!(state, milp, algo)
     end
-    return get_solution(state, milp), state.stats
+    sol_final = get_solution(state, milp)
+    check_unrounded!(state.stats, sol_final, milp_init_cpu, algo, algo.conversion)
+    return sol_final, state.stats
+end
+
+"""
+    check_unrounded!(stats, sol, milp, algo, conversion)
+
+When `conversion` stores the matrices in another precision than the vectors, replace `stats.err` by
+the KKT errors of the final `sol` on the original `milp`, whose matrices are not rounded, and turn
+the status `MOI.OPTIMAL` into `MOI.ALMOST_OPTIMAL` if they miss the tolerance. Do nothing otherwise.
+
+This is one KKT pass on the CPU, not counted in `stats.kkt_passes`. Only [`solve`](@ref) runs it:
+[`solve!`](@ref) never sees the original matrices.
+"""
+function check_unrounded!(
+        stats::ConvergenceStats, sol::PrimalDualSolution, milp::MILP, algo::Algorithm,
+        ::ConversionParameters{T, Ti, M, B, Tm},
+    ) where {T, Ti, M, B, Tm}
+    (Tm === Nothing || Tm === T) && return nothing
+    sol_cpu = PrimalDualSolution(Array(sol.x), Array(sol.y))
+    err = kkt_errors!(
+        KKTErrors(sol_cpu), Scratch(sol_cpu), sol_cpu, set_eltype(T, milp), algo.generic.termination_norm,
+    )
+    margin = termination_margin!!(batched_similar(err.primal), err, algo.termination)
+    if termination_status(stats) == MOI.OPTIMAL && !batched_all(<=(0), margin)
+        @warn "The solution meets the tolerance with the matrices rounded to $Tm, but not with the original ones. Use a wider matrix element type to reach it." err
+        stats.termination_status_code = status_code(MOI.ALMOST_OPTIMAL)
+    end
+    stats.err = copy_errors!!(stats.err, err)
+    stats.time_elapsed = current_time() - stats.starting_time
+    return nothing
 end
 
 function try_solve_noconstraints!(state::AbstractState, milp::MILP, algo::Algorithm)

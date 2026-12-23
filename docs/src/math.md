@@ -183,6 +183,22 @@ With $\epsilon_a$ = `termination_abstol` and $\epsilon_r$ = `termination_reltol`
 
 where $b$ keeps the largest finite absolute bound of each constraint, $p$ and $d$ are the primal and dual objectives, and the norm is `termination_norm` (`L2Norm()` or `LInfNorm()`, `"L2"` or `"Linf"` through MOI).
 The default $\epsilon_a = \epsilon_r$ gives back the purely relative criterion $\text{error} / (1 + \text{norm}) \leq \epsilon_r$.
-Every quantity is that of the original problem, whatever the preconditioning.
+Every quantity is that of the original problem, whatever the preconditioning (with mixed precision, only up to the rounding of the matrix, see below).
 Restarts always compare errors in the $\ell_2$ norm.
 
+## Mixed precision
+
+With mixed precision (`Algorithm{A}(T, Ti, M, Tm)` with `Tm` other than `T`, e.g. `PDLP(Float64, Int, GPUSparseMatrixCSR, Float32)`), the solver works with a perturbed problem.
+After preconditioning, each entry of the constraint matrix is rounded to `Tm`:
+
+```math
+\hat{a}_{ij} = a_{ij} (1 + \delta_{ij}), \qquad |\delta_{ij}| \leq \epsilon(\mathtt{Tm}) / 2
+```
+
+(barring underflow, which turns the entry into zero), while $c$, the bounds and every iterate stay in `T`.
+The iterations then solve the problem with $\hat{A}$ instead of $A$, and the KKT errors that decide termination are those of this rounded problem.
+A solution with relative KKT error $\epsilon_r$ for $\hat{A}$ is one for $A$ up to an extra error of order $\epsilon(\mathtt{Tm}) \|A\| \|x\|$ in the primal residual and $\epsilon(\mathtt{Tm}) \|A\| \|y\|$ in the dual residual.
+Relative to the scales $1 + \|b\|$ and $1 + \|c\|$ of the KKT errors, this can be much larger than $\epsilon(\mathtt{Tm})$ when the solution is large, and a tighter $\epsilon_r$ does not reduce it.
+
+So `solve` ends with one more KKT pass, on the original matrix: `stats.err` holds the errors for $A$, and a solution which meets the tolerance for $\hat{A}$ only is reported as `MOI.ALMOST_OPTIMAL` rather than `MOI.OPTIMAL`, with a warning.
+Calling `solve!` directly skips this pass.

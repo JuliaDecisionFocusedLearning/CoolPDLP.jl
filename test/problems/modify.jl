@@ -2,6 +2,7 @@ using Adapt
 using CoolPDLP
 using JLArrays
 using KernelAbstractions: CPU, get_backend
+using SparseArrays: nnz, sparse
 using Test
 
 milp, sol = CoolPDLP.random_milp_and_sol(10, 20, 0.4)
@@ -32,6 +33,24 @@ milp, sol = CoolPDLP.random_milp_and_sol(10, 20, 0.4)
 
     sol_f32 = CoolPDLP.set_eltype(Float32, sol)
     @test sol_f32 isa PrimalDualSolution{Float32, Vector{Float32}}
+end
+
+@testset "Set matrix element type" begin
+    milp_f32 = CoolPDLP.set_matrix_eltype(Float32, milp)
+    @test milp_f32 isa MILP{Float64}
+    @test milp_f32.A isa SparseMatrixCSC{Float32, Int}
+    # an entry above `floatmax(Float16)` overflows to `Inf`
+    A = copy(milp.A)
+    A.nzval[1] = 1.0e5
+    milp_big = MILP(; milp.c, milp.lv, milp.uv, A, milp.lc, milp.uc)
+    @test_throws "overflows" CoolPDLP.set_matrix_eltype(Float16, milp_big)
+    # an entry that was already infinite is left to the rest of the solver
+    A.nzval[1] = Inf
+    milp_inf = MILP(; milp.c, milp.lv, milp.uv, A, milp.lc, milp.uc)
+    @test CoolPDLP.set_matrix_eltype(Float16, milp_inf).A isa SparseMatrixCSC{Float16, Int}
+    # even after one which underflows, and is dropped from the matrix
+    milp_tiny = MILP(; c = ones(3), lv = zeros(3), uv = ones(3), A = sparse([1.0e-30 Inf 1.0]), lc = [0.0], uc = [1.0])
+    @test nnz(CoolPDLP.set_matrix_eltype(Float16, milp_tiny).A) == 2
 end
 
 @testset "Relax" begin
