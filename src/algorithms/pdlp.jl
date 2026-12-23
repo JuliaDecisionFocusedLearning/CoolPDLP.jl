@@ -75,7 +75,7 @@ $(TYPEDFIELDS)
 end
 
 nbinstances((; sol)::PDLPState) = nbinstances(sol)
-function instance(state::PDLPState, i::Int)
+function instance(state::PDLPState, i::InstanceIndex)
     return PDLPState(
         instance(state.sol, i),
         instance(state.sol_last, i),
@@ -136,22 +136,7 @@ function solve!(
         algo::Algorithm{PDLP}
     )
     prog = init_progress("PDLP iterations:", algo.generic.show_progress)
-    must_terminate = false
-    @trace while !must_terminate
-        @trace for _ in 1:(algo.generic.check_every - 1)
-            step!(state, milp, algo)
-            next_progress!(prog, state)
-        end
-        # the restart check compares with the iterates before the last step, so only that step
-        # needs them saved
-        save_last!(state)
-        step!(state, milp, algo)
-        next_progress!(prog, state)
-        must_terminate = termination_check!(state, milp, algo)
-        @trace if !must_terminate & restart_check!(state, milp, algo)
-            restart!(state, milp, algo)
-        end
-    end
+    run_checks!(algo.generic.batch_compaction, state, milp, algo, prog)
     export_certificate!(state.stats, state.infeas, milp)
     finish_progress!(prog)
     return state
@@ -166,6 +151,34 @@ standing for `to - from` (or `to` itself if `from` is `nothing`).
 For PDLP, these are the last step and the displacement since the last restart.
 """
 ray_candidates(state::PDLPState) = ((state.sol, state.sol_last), (state.sol, state.sol_restart))
+
+"""
+    check_pass!(state, milp, algo, prog = NoProgress())
+
+Run `check_every` iterations, the termination check and, unless it stops, the restart check;
+return whether to stop.
+"""
+function check_pass!(
+        state::PDLPState,
+        milp::MILP,
+        algo::Algorithm{PDLP},
+        prog = NoProgress()
+    )
+    @trace for _ in 1:(algo.generic.check_every - 1)
+        step!(state, milp, algo)
+        next_progress!(prog, state)
+    end
+    # the restart check compares with the iterates before the last step, so only that step
+    # needs them saved
+    save_last!(state)
+    step!(state, milp, algo)
+    next_progress!(prog, state)
+    must_terminate = termination_check!(state, milp, algo)
+    @trace if !must_terminate & restart_check!(state, milp, algo)
+        restart!(state, milp, algo)
+    end
+    return must_terminate
+end
 
 """
     step!(state::PDLPState, milp, algo)

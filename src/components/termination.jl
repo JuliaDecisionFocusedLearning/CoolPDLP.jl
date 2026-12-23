@@ -257,7 +257,29 @@ function instance(stats::ConvergenceStats, i::Int)
     )
 end
 
-instance(::Nothing, ::Int) = nothing
+# the clock and the counters go on from those of the whole batch, the error history starts anew: see
+# `write_back!` for the way back
+function instance(stats::ConvergenceStats, idx::AbstractVector{Int})
+    return ConvergenceStats(
+        instance(stats.err, idx);
+        ray = instance(stats.ray, idx),
+        stats.starting_time,
+        stats.time_elapsed,
+        stats.kkt_passes,
+        stats.ray_passes,
+        stats.termination_status_code,
+        instance_status_code = stats.instance_status_code[idx],
+        primal_ray_error = stats.primal_ray_error[idx],
+        dual_ray_error = stats.dual_ray_error[idx],
+        error_history = empty(stats.error_history),
+        active = stats.active[idx],
+        instance_kkt_passes = stats.instance_kkt_passes[idx],
+        stats.extra_products,
+        algorithm = instance(stats.algorithm, idx),
+    )
+end
+
+instance(::Nothing, ::InstanceIndex) = nothing
 
 function Base.show(io::IO, stats::ConvergenceStats)
     (; err, time_elapsed, kkt_passes, ray_passes) = stats
@@ -343,26 +365,33 @@ function set_termination_status!!(
         )
     end
     codes = stats.instance_status_code
-    all_optimal = batched_all(==(optimal), codes)
     all_done = batched_all(!=(running), codes)
-    any_infeasible = !batched_all(!=(infeasible), codes)
     is_time_limit = time_elapsed >= time_limit
     is_iteration_limit = kkt_passes >= max_kkt_passes
     stats.termination_status_code = ifelse(
-        all_optimal,
-        optimal,
+        all_done,
+        batch_status_code(codes),
         ifelse(
-            all_done,
-            ifelse(any_infeasible, infeasible, dual_infeasible),
-            ifelse(
-                is_time_limit,
-                status_code(MOI.TIME_LIMIT),
-                ifelse(is_iteration_limit, status_code(MOI.ITERATION_LIMIT), running),
-            ),
+            is_time_limit,
+            status_code(MOI.TIME_LIMIT),
+            ifelse(is_iteration_limit, status_code(MOI.ITERATION_LIMIT), running),
         ),
     )
     freeze_terminated!(stats)
     return all_done | is_time_limit | is_iteration_limit
+end
+
+"""
+    batch_status_code(codes)
+
+Status of a batch whose instances have all terminated with the status codes `codes`: `MOI.OPTIMAL` if they
+are all optimal, otherwise `MOI.INFEASIBLE` if any of them is, otherwise `MOI.DUAL_INFEASIBLE`.
+"""
+function batch_status_code(codes::BatchedNumber)
+    optimal, infeasible = status_code(MOI.OPTIMAL), status_code(MOI.INFEASIBLE)
+    all_optimal = batched_all(==(optimal), codes)
+    any_infeasible = !batched_all(!=(infeasible), codes)
+    return ifelse(all_optimal, optimal, ifelse(any_infeasible, infeasible, status_code(MOI.DUAL_INFEASIBLE)))
 end
 
 """

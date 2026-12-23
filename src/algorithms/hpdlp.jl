@@ -125,7 +125,7 @@ function HalpernStats(sol::PrimalDualSolution{T}, ω::BatchedNumber) where {T}
     )
 end
 
-function instance(stats::HalpernStats, i::Int)
+function instance(stats::HalpernStats, i::InstanceIndex)
     return HalpernStats(
         instance_num(stats.inner, i),
         stats.total,
@@ -187,7 +187,7 @@ $(TYPEDFIELDS)
 end
 
 nbinstances((; sol)::HPDLPState) = nbinstances(sol)
-function instance(state::HPDLPState, i::Int)
+function instance(state::HPDLPState, i::InstanceIndex)
     return HPDLPState(
         instance(state.sol, i),
         instance(state.z, i),
@@ -258,10 +258,7 @@ function solve!(
     check_every = algo.generic.check_every
     check_every >= 2 || throw(ArgumentError("$(nameof(A)) needs `check_every >= 2`, got $check_every"))
     prog = init_progress("Halpern iterations:", algo.generic.show_progress)
-    must_terminate = false
-    @trace while !must_terminate
-        must_terminate = check_pass!(state, milp, algo, prog)
-    end
+    run_checks!(algo.generic.batch_compaction, state, milp, algo, prog)
     export_certificate!(state.stats, state.infeas, milp)
     finish_progress!(prog)
     return state

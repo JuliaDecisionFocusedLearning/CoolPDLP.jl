@@ -53,7 +53,7 @@ function KKTErrors(sol::PrimalDualSolution{T}) where {T}
     return KKTErrors(nan(), nan(), nan(), nan(), nan(), nan())
 end
 
-instance(err::KKTErrors, i::Int) = KKTErrors(
+instance(err::KKTErrors, i::InstanceIndex) = KKTErrors(
     instance_num(err.primal, i),
     instance_num(err.primal_scale, i),
     instance_num(err.dual, i),

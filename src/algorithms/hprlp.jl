@@ -145,7 +145,7 @@ $(TYPEDFIELDS)
 end
 
 nbinstances((; sol)::HPRLPState) = nbinstances(sol)
-function instance(state::HPRLPState, i::Int)
+function instance(state::HPRLPState, i::InstanceIndex)
     return HPRLPState(
         instance(state.sol, i),
         instance(state.z, i),

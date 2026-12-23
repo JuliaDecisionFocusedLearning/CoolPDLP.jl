@@ -58,7 +58,7 @@ function RestartStats(sol::PrimalDualSolution{T}) where {T}
     )
 end
 
-instance(stats::RestartStats, i::Int) = RestartStats(
+instance(stats::RestartStats, i::InstanceIndex) = RestartStats(
     instance_num(stats.restart_from_avg, i),
     instance(stats.err_current, i),
     instance(stats.err_avg, i),

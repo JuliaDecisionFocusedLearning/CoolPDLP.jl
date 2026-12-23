@@ -46,7 +46,7 @@ $(TYPEDFIELDS)
 end
 
 nbinstances((; sol)::PDHGState) = nbinstances(sol)
-function instance(state::PDHGState, i::Int)
+function instance(state::PDHGState, i::InstanceIndex)
     return PDHGState(
         instance(state.sol, i),
         instance(state.sol_last, i),
@@ -83,22 +83,34 @@ function solve!(
         algo::Algorithm{PDHG}
     )
     prog = init_progress("PDHG iterations:", algo.generic.show_progress)
-    must_terminate = false
-    @trace while !must_terminate
-        @trace for _ in 1:(algo.generic.check_every - 1)
-            step!(state, milp, algo)
-            next_progress!(prog, state)
-        end
-        # the infeasibility check compares with the iterate before the last step, so only that
-        # step needs it saved
-        save_last!(state, algo.termination.infeasibility_tol)
-        step!(state, milp, algo)
-        next_progress!(prog, state)
-        must_terminate = termination_check!(state, milp, algo)
-    end
+    run_checks!(algo.generic.batch_compaction, state, milp, algo, prog)
     export_certificate!(state.stats, state.infeas, milp)
     finish_progress!(prog)
     return state
+end
+
+"""
+    check_pass!(state, milp, algo, prog = NoProgress())
+
+Run `check_every` iterations, then the termination check, and return whether to stop.
+"""
+function check_pass!(
+        state::PDHGState,
+        milp::MILP,
+        algo::Algorithm{PDHG},
+        prog = NoProgress()
+    )
+    @trace for _ in 1:(algo.generic.check_every - 1)
+        step!(state, milp, algo)
+        next_progress!(prog, state)
+    end
+    # the infeasibility check compares with the iterate before the last step, so only that
+    # step needs it saved
+    save_last!(state, algo.termination.infeasibility_tol)
+    step!(state, milp, algo)
+    next_progress!(prog, state)
+    must_terminate = termination_check!(state, milp, algo)
+    return must_terminate
 end
 
 """

@@ -4,6 +4,7 @@ using CoolPDLP: KKTErrors, Scratch, initialize, instance, kkt_errors!,
 using GPUArraysCore: @allowscalar
 import MathOptInterface as MOI
 using Random
+using SparseArrays: sprandn
 using Test
 
 """
@@ -98,6 +99,29 @@ function test_batching(
             for i in 1:nbatch
                 @test objective_value(x[:, i], milps[1]) ≈ obj_single rtol = 1.0e-3
                 @test Array(stats.err.primal)[i] ≈ stats_single.err.primal rtol = 1.0e-3
+            end
+        end
+    end
+
+    @testset "Compaction" begin
+        # the costs have different scales, hence the instances terminate after different numbers of passes
+        m, n = 6, 9
+        A = sprandn(rng, m, n, 0.6)
+        x0 = rand(rng, n)
+        c = rand(rng, n) .* 100.0 .^ range(-1, 1, 8)'
+        batch = MILP(; c, lv = zeros(n), uv = fill(Inf, n), A, lc = A * x0, uc = A * x0 .+ 1)
+        options = (; backend, max_kkt_passes = 10^5, check_every = 20)
+        batch_compaction = CompactBatch(; min_batch = 2, max_active_fraction = 0.8)
+        for alg in (PDLP, HPRLP)
+            sol0, stats0 = solve(batch, alg(T, Int, matrix_type; options...))
+            sol1, stats1 = solve(batch, alg(T, Int, matrix_type; options..., batch_compaction))
+            @test termination_status(stats0) == termination_status(stats1) == MOI.OPTIMAL
+            @test length(unique(Array(stats1.instance_kkt_passes))) >= 3
+            @test !any(Array(stats1.active))
+            x, x_compact = Array(sol0.x), Array(sol1.x)
+            for i in 1:8
+                milp_i = instance(batch, i)
+                @test objective_value(x_compact[:, i], milp_i) ≈ objective_value(x[:, i], milp_i) rtol = 1.0e-2
             end
         end
     end

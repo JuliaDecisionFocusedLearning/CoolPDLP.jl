@@ -371,7 +371,7 @@ far as inference is concerned and the shape of the arrays attached to `milp` fol
 function isbatched((; c, lv, uv, lc, uc)::MILP)
     return ndims(c) > 1 || ndims(lv) > 1 || ndims(uv) > 1 || ndims(lc) > 1 || ndims(uc) > 1
 end
-function instance(milp::MILP, i::Int)
+function instance(milp::MILP, i::InstanceIndex)
     return MILP(;
         c = instance_vec(milp.c, i),
         c0 = milp.c0,
@@ -399,5 +399,6 @@ convert_scale(::Type{T}, s::Number) where {T} = convert(T, s)
 convert_scale(::Type{T}, s::AbstractVector) where {T} = eltype(s) === T ? s : map(T, s)
 
 # copied to the CPU when `s` lives on a device
-instance_scale(s::Number, ::Int) = s
+instance_scale(s::Number, ::InstanceIndex) = s
 instance_scale(s::AbstractVector, i::Int) = only(Array(view(s, i:i)))
+instance_scale(s::AbstractVector, idx::AbstractVector{Int}) = s[idx]

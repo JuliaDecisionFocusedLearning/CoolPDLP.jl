@@ -66,7 +66,7 @@ function InfeasibilityWorkspace(sol::PrimalDualSolution{T}) where {T}
     return InfeasibilityWorkspace(zero(sol), zero(sol), z(), z(), z(), z(), z(), z())
 end
 
-function instance(ws::InfeasibilityWorkspace, i::Int)
+function instance(ws::InfeasibilityWorkspace, i::InstanceIndex)
     return InfeasibilityWorkspace(
         instance(ws.ray, i), instance(ws.cand, i),
         instance_num(ws.e, i), instance_num(ws.t1, i), instance_num(ws.t2, i),

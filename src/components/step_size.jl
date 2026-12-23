@@ -163,7 +163,7 @@ $(TYPEDFIELDS)
     norm_Q::NQ = zero(eltype(η))
 end
 
-instance(step_sizes::StepSizes, i::Int) = StepSizes(
+instance(step_sizes::StepSizes, i::InstanceIndex) = StepSizes(
     instance_num(step_sizes.η, i),
     instance_num(step_sizes.η_sum, i),
     instance_num(step_sizes.ω, i),

@@ -9,11 +9,17 @@ function nbinstances end
     instance(x, i)
 
 Return the `i`-th instance of the batch held by `x`, sharing its memory whenever possible.
+
+With a vector of indices, return the smaller batch of these instances, of the same type as `x`. Its
+per-instance arrays are copies, and what all the instances have in common is shared.
 """
 function instance end
 
-instance_vec(v::AbstractVector, ::Int) = v
+const InstanceIndex = Union{Int, AbstractVector{Int}}
+
+instance_vec(v::AbstractVector, ::InstanceIndex) = v
 instance_vec(m::AbstractMatrix, i::Int) = view(m, :, i)
+instance_vec(m::AbstractMatrix, idx::AbstractVector{Int}) = m[:, idx]
 
 """
     BatchedNumber
@@ -64,8 +70,8 @@ batched_similar(val::AbstractVector) = similar(val)
 
 Extract the value of `val` for the `i`-th instance of the batch.
 """
-instance_num(val::Number, ::Int) = val
-instance_num(val::AbstractVector, i::Int) = val[i]
+instance_num(val::Number, ::InstanceIndex) = val
+instance_num(val::AbstractVector, i::InstanceIndex) = val[i]
 
 """
     batched_all(f, args...)

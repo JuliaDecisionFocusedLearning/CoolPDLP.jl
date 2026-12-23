@@ -176,7 +176,7 @@ function PrimalDualSolution(milp::MILP)
 end
 
 nbinstances((; x)::PrimalDualSolution) = size(x, 2)
-function instance(sol::PrimalDualSolution, i::Int)
+function instance(sol::PrimalDualSolution, i::InstanceIndex)
     return PrimalDualSolution(
         instance_vec(sol.x, i),
         instance_vec(sol.y, i),

@@ -429,3 +429,10 @@ and the step size grows towards $1 / \|A\|$ within the cycle, since the lineariz
 
 times `invnorm_scaling`. The rest is that of `PDLP()`, not of PDQP: the restart criterion, the update of the primal weight, the preconditioning and the termination test, which only looks at the current iterate and not at the average $\bar{x}$.
 The momentum is not the default: it solves some problems on which `PDLP()` stalls, but needs more steps on most of the others.
+
+## Batches
+
+In a batch, each instance stops being updated as soon as it terminates (optimal or certified infeasible): its iterates, KKT errors and status are frozen, while the other instances keep going until all are done or a limit is reached.
+The batched products still run over every column, so freezing alone saves no work on them.
+With `batch_compaction = CompactBatch()`, the instances still running are copied into a smaller batch each time few enough of them are left.
+Compaction does not change the steps of an instance, up to rounding in the products of some matrix types. PDLP is the exception: it decides its restarts from an average over the instances of the batch, so the instances that remain restart at other times, and their iterates, numbers of passes and even their status at a pass limit can differ.

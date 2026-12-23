@@ -61,8 +61,9 @@ end
 
 Return the objective matrix of instance `i`: `Q` itself unless it is a [`BatchScaledMatrix`](@ref).
 """
-instance_quadratic(Q::AbstractMatrix, ::Int) = Q
+instance_quadratic(Q::AbstractMatrix, ::InstanceIndex) = Q
 instance_quadratic(S::BatchScaledMatrix, i::Int) = scale_matrix(S.Q, Array(S.scale)[i])
+instance_quadratic(S::BatchScaledMatrix, idx::AbstractVector{Int}) = BatchScaledMatrix(S.Q, S.scale[idx])
 
 """
     scale_matrix(Q, s)

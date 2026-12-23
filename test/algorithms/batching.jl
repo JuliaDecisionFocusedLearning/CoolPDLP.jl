@@ -2,8 +2,10 @@ using CoolPDLP
 using CoolPDLP: KKTErrors, Scratch, initialize, instance, kkt_errors!,
     nbinstances, prog_showvalues, relative, restart!, restart_check!, step!,
     termination_status
+import MathOptInterface as MOI
 using MathOptBenchmarkInstances: Netlib, read_instance
 using Random
+using SparseArrays: sparse
 using Test
 
 const NBATCH = 3
@@ -200,5 +202,132 @@ end
             @test sol.x[:, i] ≈ sol_i.x rtol = 1.0e-9
             @test stats.err.primal[i] ≈ stats_i.err.primal rtol = 1.0e-6 atol = 1.0e-12
         end
+    end
+end
+
+"""
+    spread_batch(nb; m = 6, n = 9)
+
+Batch of `nb` small feasible LPs, whose costs have such different scales that they need very different
+numbers of KKT passes.
+"""
+function spread_batch(nb; m = 6, n = 9)
+    rng = Xoshiro(1)
+    A = sparse(randn(rng, m, n) .* (rand(rng, m, n) .< 0.6))
+    Ax0 = A * rand(rng, n)
+    c = stack(exp(2 * randn(rng)) .* randn(rng, n) for _ in 1:nb)
+    return MILP(; c, lv = zeros(n), uv = fill(2.0, n), A, lc = Ax0 .- 0.1, uc = Ax0 .+ 0.1)
+end
+
+"Set the arrays inside the state `x` to values which are all different, and return `name => array` pairs."
+function fill_leaves!(x, name = "", leaves = Pair{String, Any}[])
+    if x isa AbstractArray{<:Number}
+        x .= eltype(x) == Bool ? isodd.(1:length(x)) : reshape(1:length(x), size(x)) .+ 1000 * length(leaves)
+        push!(leaves, name => x)
+    elseif !(x isa Union{AbstractArray, Number, Nothing})
+        foreach(f -> fill_leaves!(getfield(x, f), "$name.$f", leaves), fieldnames(typeof(x)))
+    end
+    return leaves
+end
+
+leaves(x, name = "") = x isa AbstractArray{<:Number} ? [name => x] :
+    x isa Union{AbstractArray, Number, Nothing} ? Pair{String, Any}[] :
+    reduce(vcat, [leaves(getfield(x, f), "$name.$f") for f in fieldnames(typeof(x))]; init = Pair{String, Any}[])
+
+@testset verbose = true "Batch compaction" begin
+    algorithms = (PDHG, PDLP, HPDLP, HPRLP)
+    compaction = CompactBatch(; min_batch = 2, max_active_fraction = 0.8)
+
+    # also with as many instances as constraints (6) or variables (9): sizes do not tell the arrays apart
+    @testset "$alg: instances $idx of $nb" for alg in algorithms, (nb, idx) in ((5, [2, 4]), (6, [1, 6]), (9, [3]))
+        algo = alg(; bound_objective_rescaling = CoolPDLP.BoundObjectiveRescaling())
+        milp, sol = preprocess(spread_batch(nb), PrimalDualSolution(spread_batch(nb)), algo)
+        state = initialize(milp, sol, algo; starting_time = 0.0)
+        fill_leaves!(state)
+        sub, sub_milp = instance(state, idx), instance(milp, idx)
+        @test typeof(sub) == typeof(state)
+        @test typeof(sub_milp) == typeof(milp)
+        @test nbinstances(sub_milp) == length(idx)
+        @test sub_milp.c == milp.c[:, idx]
+        @test sub_milp.lv === milp.lv
+        @test sub_milp.obj_scale == milp.obj_scale[idx]
+        @testset "$name" for ((name, x), (_, x_sub)) in zip(leaves(state), leaves(sub))
+            @test x_sub == (x isa AbstractVector ? x[idx] : x[:, idx])
+            @test !Base.mightalias(x_sub, x)
+        end
+    end
+
+    @testset "should_compact" begin
+        active(n, nb) = (1:nb) .<= n
+        @test !CoolPDLP.should_compact(CompactBatch(), active(5, 8))
+        @test CoolPDLP.should_compact(CompactBatch(), active(4, 8))
+        @test !CoolPDLP.should_compact(CompactBatch(), active(1, 3))
+        @test !CoolPDLP.should_compact(CompactBatch(), active(0, 8))
+        # there must be an instance to leave out
+        @test !CoolPDLP.should_compact(CompactBatch(; max_active_fraction = 1.0), active(8, 8))
+        @test CoolPDLP.should_compact(CompactBatch(; max_active_fraction = 1.0), active(7, 8))
+    end
+
+    # PDLP restarts the whole batch at once, from an average over its instances, so its iterates depend
+    # on the compaction
+    @testset "$alg, iteration limit: $limited" for alg in algorithms, limited in (false, true)
+        batch = spread_batch(8)
+        options = (; termination_reltol = 1.0e-6, max_kkt_passes = 20_000, check_every = 20)
+        if limited
+            # stop just before the slowest instance terminates
+            _, stats = solve(batch, alg(; options..., batch_compaction = compaction))
+            options = (; options..., max_kkt_passes = stats.kkt_passes - 20)
+        end
+        sol0, stats0 = solve(batch, alg(; options...))
+        sol1, stats1 = solve(batch, alg(; options..., batch_compaction = compaction))
+        passes = sort(stats1.instance_kkt_passes)
+        # the batch was compacted more than once: some instances terminated well before others
+        @test length(unique(passes)) >= 3 && passes[2] < passes[end - 1]
+        @test termination_status(stats1) == (limited ? MOI.ITERATION_LIMIT : MOI.OPTIMAL)
+        # fewer columns went through the products, but every check is still in the history
+        @test length(stats1.error_history) == stats1.kkt_passes ÷ 20 + 1
+        @test issorted(first.(stats1.error_history))
+        @test last(stats1.error_history)[2] ≈ stats1.err
+        errs = CoolPDLP.kkt_errors!(KKTErrors(sol1), Scratch(sol1), sol1, batch, L2Norm())
+        for i in 1:8
+            status = termination_status(instance(stats1, i))
+            @test (status == MOI.OPTIMAL) == !stats1.active[i]
+            status == MOI.OPTIMAL && @test relative(instance(errs, i)) <= 1.0e-5
+        end
+        if alg != PDLP
+            @test stats1.instance_status_code == stats0.instance_status_code
+            @test stats1.instance_kkt_passes == stats0.instance_kkt_passes
+            @test CoolPDLP.matrix_products(stats1) == CoolPDLP.matrix_products(stats0)
+            @test sol1 ≈ sol0
+            @test all(e1[2] ≈ e0[2] for (e1, e0) in zip(stats1.error_history, stats0.error_history))
+        end
+    end
+
+    @testset "Certificates of instances which terminate at different times" begin
+        # optimal, primal infeasible, dual infeasible, twice each with other costs
+        batch = MILP(;
+            c = [1.0 1.0 -1.0 5.0 2.0 -7.0; 1.0 1.0 0.0 0.1 3.0 0.0], lv = zeros(2), uv = fill(Inf, 2),
+            A = sparse([1.0 1.0; 1.0 -1.0]),
+            lc = [1.0 -Inf 1.0 1.0 -Inf 1.0; -Inf -Inf -Inf -Inf -Inf -Inf],
+            uc = [Inf -1.0 Inf Inf -1.0 Inf; 1.0 Inf Inf 1.0 Inf Inf],
+        )
+        @testset "$alg" for alg in algorithms
+            sol, stats = solve(batch, alg(; check_every = 5, max_kkt_passes = 10_000, batch_compaction = compaction))
+            @test allequal(stats.active) && !allequal(stats.instance_kkt_passes)
+            @test termination_status(stats) == MOI.INFEASIBLE
+            statuses = [termination_status(instance(stats, i)) for i in 1:6]
+            @test statuses == repeat([MOI.OPTIMAL, MOI.INFEASIBLE, MOI.DUAL_INFEASIBLE], 2)
+            for (i, status) in enumerate(statuses)
+                @test iszero(stats.ray.x[:, i]) == (status != MOI.DUAL_INFEASIBLE)
+                @test iszero(stats.ray.y[:, i]) == (status != MOI.INFEASIBLE)
+            end
+        end
+    end
+
+    @testset "Without a batch" begin
+        milp = instance(spread_batch(2), 1)
+        sol0, stats0 = solve(milp, PDLP())
+        sol1, stats1 = solve(milp, PDLP(; batch_compaction = CompactBatch()))
+        @test sol1.x == sol0.x && stats1.kkt_passes == stats0.kkt_passes
     end
 end
