@@ -162,6 +162,17 @@ function add_quadratic_gradient!!(
 end
 
 """
+    mul_quadratic!(dest, Q, x)
+
+Return `Q * x` in `dest`, which a [`ZeroMatrix`](@ref) or an empty sparse `Q` just zeroes.
+"""
+mul_quadratic!(dest::AbstractVecOrMat, ::ZeroMatrix, ::AbstractVecOrMat) = zero!(dest)
+function mul_quadratic!(dest::AbstractVecOrMat, Q::AbstractMatrix, x::AbstractVecOrMat)
+    isquadratic(Q) || return zero!(dest)
+    return quadratic_mul!(dest, Q, x)
+end
+
+"""
     subtract_quadratic_gradient!(g, Q, x)
 
 Compute `g - Q * x` in place, or leave `g` untouched when `Q` is a [`ZeroMatrix`](@ref).

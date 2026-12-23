@@ -420,19 +420,21 @@ end
     halpern_restart_check!(halpern, params, must_terminate, active)
 
 Body of [`restart_check!`](@ref) for the Halpern algorithms, on their bookkeeping alone. The
-frozen instances of a batch (see [`active_mask`](@ref)) never restart.
+frozen instances of a batch (see [`active_mask`](@ref)) never restart. The artificial decay may differ
+from one instance to the next.
 """
 function halpern_restart_check!(
         halpern::HalpernStats, params::RestartParameters, must_terminate, active,
+        artificial_decay::BatchedNumber = params.artificial_decay,
     )
-    (; sufficient_decay, necessary_decay, artificial_decay) = params
+    (; sufficient_decay, necessary_decay) = params
     (; total) = halpern
     # `must_terminate` and `total` are traced under Reactant, so they are arguments rather than
     # captured by the closure
     halpern.restart = batched_apply!!(
         halpern.restart, halpern.fpe, halpern.fpe_initial, halpern.fpe_last, halpern.inner,
-        must_terminate, total,
-    ) do fpe, fpe0, fpe_last, inner, stop, total
+        must_terminate, total, artificial_decay,
+    ) do fpe, fpe0, fpe_last, inner, stop, total, artificial_decay
         sufficient = fpe <= sufficient_decay * fpe0
         necessary = (fpe <= necessary_decay * fpe0) & (fpe > fpe_last)
         long_inner_loop = inner >= artificial_decay * total

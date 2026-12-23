@@ -105,6 +105,7 @@ specific_parameters(::Type{<:AbstractAlgorithmKind}, ::Type) = NoParameters()
         bound_multiplier = FiniteBounds(),
         max_kkt_passes = 10^5,
         time_limit = Inf,
+        relative_kkt = Val(:pdlp),
         infeasibility_tol = sqrt(eps(T)),
         # specific to algorithm `A`, see `specific_parameters`
         kwargs...
@@ -161,6 +162,7 @@ function Algorithm{A}(
         bound_multiplier = FiniteBounds(),
         max_kkt_passes = 10^5,
         time_limit = Inf,
+        relative_kkt::Val = Val(:pdlp),
         infeasibility_tol = sqrt(eps(T)),
         kwargs...
     ) where {A <: AbstractAlgorithmKind, T, Ti, M, B}
@@ -200,6 +202,7 @@ function Algorithm{A}(
         termination_reltol = _T(termination_reltol),
         termination_abstol = _T(termination_abstol),
         max_kkt_passes,
+        relative_kkt,
         infeasibility_tol = convert_tol(_T, infeasibility_tol),
     )
 
@@ -428,10 +431,13 @@ function solve! end
 """
     termination_rule(algo)
 
-The [`TerminationNorm`](@ref) and [`BoundMultiplier`](@ref) in which `algo` evaluates the KKT
-errors of its termination check, as a tuple to splat into [`kkt_errors!`](@ref).
+The `relative_kkt` definition (see [`TerminationParameters`](@ref)), the [`TerminationNorm`](@ref) and
+the [`BoundMultiplier`](@ref) in which `algo` evaluates the KKT errors of its termination check, as a
+tuple to splat into [`kkt_errors!`](@ref).
 """
-termination_rule(algo::Algorithm) = (algo.generic.termination_norm, algo.generic.bound_multiplier)
+function termination_rule(algo::Algorithm)
+    return algo.termination.relative_kkt, algo.generic.termination_norm, algo.generic.bound_multiplier
+end
 
 """
     termination_rule(state, algo)

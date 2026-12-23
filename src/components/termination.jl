@@ -35,20 +35,22 @@ end
 
 $(TYPEDFIELDS)
 """
-@kwdef struct TerminationParameters{T <: Number, I <: Number, E <: Union{Nothing, Number}}
+@kwdef struct TerminationParameters{T <: Number, I <: Number, DS <: Val, E <: Union{Nothing, Number}}
     "relative tolerance on the KKT errors to decide termination, see [`termination_margin!!`](@ref)"
     termination_reltol::T
     "absolute tolerance on the KKT errors to decide termination, see [`termination_margin!!`](@ref)"
     termination_abstol::T
     "maximum number of multiplications by both the KKT matrix `K` and its transpose `Kᵀ`"
     max_kkt_passes::I
+    "definition of the relative KKT error: `Val(:pdlp)` (the norm `termination_norm`, PDLP scales) or `Val(:pdqp)` (infinity norms and max-type scales of PDQP and HPR-QP, whatever `termination_norm`), see [`kkt_errors!`](@ref). [`PDLP`](@ref) also restarts on it, see [`absolute!!`](@ref)"
+    relative_kkt::DS = Val(:pdlp)
     "relative tolerance for infeasibility certificates, see [`infeasibility_check!`](@ref); `nothing` disables the detection"
     infeasibility_tol::E
 end
 
 function Base.show(io::IO, params::TerminationParameters)
-    (; termination_reltol, termination_abstol, max_kkt_passes, infeasibility_tol) = params
-    return print(io, "TerminationParameters: termination_reltol=$termination_reltol, termination_abstol=$termination_abstol, max_kkt_passes=$max_kkt_passes, infeasibility_tol=$infeasibility_tol")
+    (; termination_reltol, termination_abstol, max_kkt_passes, relative_kkt, infeasibility_tol) = params
+    return print(io, "TerminationParameters: termination_reltol=$termination_reltol, termination_abstol=$termination_abstol, max_kkt_passes=$max_kkt_passes, relative_kkt=$relative_kkt, infeasibility_tol=$infeasibility_tol")
 end
 
 """

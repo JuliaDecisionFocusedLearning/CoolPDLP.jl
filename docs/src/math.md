@@ -320,7 +320,7 @@ Crossed bounds ($\ell > u$) are reported as infeasible before the solve, without
 
 ## Halpern methods
 
-`HPDLP` and `HPRLP` share one outer loop. Write $T$ for an operator that is firmly nonexpansive in a metric $P$. Each step is reflected and anchored (Halpern):
+`HPDLP`, `HPRLP` and `HPRQP` share one outer loop. Write $T$ for an operator that is firmly nonexpansive in a metric $P$. Each step is reflected and anchored (Halpern):
 
 ```math
 z^{k+1} = \frac{k+1}{k+2} \left( (1 + \gamma) \, T(z^k) - \gamma \, z^k \right) + \frac{1}{k+2} \, z^0
@@ -410,3 +410,36 @@ Files are checked for negative $2 \times 2$ principal minors only, and JuMP mode
 
 An algorithm that does not support quadratic objectives (see [`CoolPDLP.supports_quadratic`](@ref)) throws an `ArgumentError` on a quadratic program.
 
+### HPRQP: HPR-QP
+
+HPR-QP linearizes the objective at an auxiliary variable $w$, with the proximal term $\sigma (\Lambda - Q)$ where $\Lambda = \lambda_Q I$ and $\lambda_Q \geq \lambda_{\max}(Q)$, so that its steps only depend on $\|A\|$. With $\lambda_A \geq \lambda_{\max}(AA^\top)$, one step computes
+
+```math
+\begin{aligned}
+\bar x &= \mathrm{proj}_{[\ell_v, u_v]}(x + \sigma (A^\top y - c - Qw)) & \hat x &= 2 \bar x - x \\
+\bar w_{1/2} &= (I + \sigma\Lambda)^{-1} (\hat x + \sigma \Lambda w) & \tilde x &= \hat x + \sigma (Qw - Q\bar w_{1/2}) \\
+\bar y &= y - \sigma_d A \tilde x - \sigma_d \, \mathrm{proj}_{[-u_c, -\ell_c]}(y / \sigma_d - A \tilde x) & \sigma_d &= 1 / (\sigma \lambda_A) \\
+\bar w &= \bar w_{1/2} + \sigma (I + \sigma\Lambda)^{-1} (A^\top \bar y - A^\top y)
+\end{aligned}
+```
+
+The dual step sees the symmetric Gauss-Seidel correction $\tilde x$ rather than $\hat x$, without which the iteration is not the one HPR-QP proves convergent.
+The outer loop is that of `HPDLP` and `HPRLP`, on $(x, y, w, A^\top y)$. The fixed-point residual is measured in the metric of the splitting (see [`CoolPDLP.hprqp_metric_norm!!`](@ref)).
+At a restart, $\sigma$ moves towards the minimizer of the model $a \sigma + b / \sigma + \sigma^2 \sum_i q_i / (1 + \sigma \Lambda_i)$ of the convergence rate (see [`CoolPDLP.optimal_sigma!!`](@ref)).
+
+| | HPR-QP | `HPRQP()` |
+|---|---|---|
+| $\lambda_A$, $\lambda_Q$ | 1.05 × power method | 1.05 × Golub–Kahan estimate |
+| $\sigma_0$ | $\|b\|/\|c\|$ | same, but at most about $1/\|Q\|$ |
+| minimizer of the model of $\sigma$ | golden-section search | bisection on the derivative, since the model is convex |
+| restart decays (suff., nec., art.) | 0.2, 0.8, 0.5 then 0.2 | same |
+| first check | always restarts | same |
+| check frequency | 100 | same |
+| diagonal $Q$ | $\Lambda = Q$ | same for a sparse $Q$, except when each instance of a batch has its own scaling of $Q$ |
+| mostly free variables | $\bar w = \bar w_{1/2}$ | not implemented |
+| dual residual | uses $\bar z$ of the splitting | same |
+| infeasibility | none | ray certificates |
+
+### Relative KKT errors
+
+`relative_kkt = Val(:pdqp)` measures the KKT errors as PDQP and HPR-QP do: in infinity norms, relative to $1 + \max(\|b\|_\infty, \|Ax\|_\infty)$, $1 + \max(\|c\|_\infty, \|Qx\|_\infty, \|A^\top y\|_\infty)$ and $1 + \max(|p|, |d|)$ for the primal and dual objectives $p$ and $d$. It is the default of `HPRQP`. With `PDLP`, it also makes the restarts follow the weighted relative error of PDQP.

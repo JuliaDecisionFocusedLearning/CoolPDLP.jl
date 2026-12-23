@@ -301,7 +301,7 @@ ray_candidates(state::HPRLPState) = ((state.sol, state.z_anchor), (state.sol, no
 The termination test reads the reduced costs `z̄` of the splitting, so `bound_multiplier` is ignored.
 """
 function termination_rule(state::HPRLPState, algo::Algorithm{HPRLP})
-    return algo.generic.termination_norm, GivenMultipliers(state.z_bar)
+    return algo.termination.relative_kkt, algo.generic.termination_norm, GivenMultipliers(state.z_bar)
 end
 
 """
@@ -469,21 +469,38 @@ without a restart; otherwise, if `Δx = ‖x̄ - x⁰‖` and `Δy = ‖ȳ - y�
     fact = exp(-sigma_blending fpe / best_fpe)
     σ = κ exp(fact log(ratio) + (1 - fact) log(best_σ))
 
-where `κ` is `1` unless `max(min(rel_dual, rel_primal), min(rel_gap, fpe))` is at most
-`sigma_correction_start`, in which case it is `rel_dual / rel_primal` (its square root above
-`sigma_correction_full`), clamped to `[1 / sigma_correction_max, sigma_correction_max]`. Otherwise
-`σ = 1`. The constants are those of `params`, an [`HPRLPParameters`](@ref).
+where `κ` is the correction of [`blend_sigma`](@ref). Otherwise `σ = 1`. The constants are those of
+`params`, an [`HPRLPParameters`](@ref).
 """
 function hprlp_sigma(r, Δx, Δy, λ, σ, fpe, best_fpe, best_σ, p, d, g, params::HPRLPParameters)
     T = typeof(σ)
-    (; sigma_blending, sigma_correction_start, sigma_correction_full, sigma_correction_max) = params
     valid = (Δx > T(1.0e-16)) & (Δy > T(1.0e-16)) & (Δx < T(1.0e12)) & (Δy < T(1.0e12))
     # the logarithms are guarded so that a degenerate instance gives a finite, unused value
     ratio = ifelse(valid, Δx / Δy / sqrt(λ), one(T))
+    return blend_sigma(r, valid, ratio, σ, fpe, best_fpe, best_σ, p, d, g, params)
+end
+
+"""
+    blend_sigma(restart, valid, estimate, σ, fpe, best_fpe, best_σ, rel_primal, rel_dual, rel_gap, params)
+
+New penalty of one instance at a check of [`HPRLP`](@ref) or [`HPRQP`](@ref), from the `estimate` that
+its last cycle suggests: `σ` without a restart, `1` if the estimate is not `valid`, and otherwise
+
+    fact = exp(-sigma_blending fpe / best_fpe)
+    κ exp(fact log(estimate) + (1 - fact) log(best_σ))
+
+where `κ` is `1` unless `max(min(rel_dual, rel_primal), min(rel_gap, fpe))` is at most
+`sigma_correction_start`, in which case it is `rel_dual / rel_primal` (its square root above
+`sigma_correction_full`), clamped to `[1 / sigma_correction_max, sigma_correction_max]`. The constants
+are those of `params`.
+"""
+function blend_sigma(r, valid, estimate, σ, fpe, best_fpe, best_σ, p, d, g, params)
+    T = typeof(σ)
+    (; sigma_blending, sigma_correction_start, sigma_correction_full, sigma_correction_max) = params
     # an exactly converged, non-terminated instance has `fpe = best_fpe = 0` (with
     # `termination_reltol = 0`): keep the estimate instead of a NaN from `0 / 0`
     fact = ifelse(best_fpe > zero(best_fpe), exp(-sigma_blending * fpe / best_fpe), one(T))
-    candidate = exp(fact * log(ratio) + (1 - fact) * log(best_σ))
+    candidate = exp(fact * log(estimate) + (1 - fact) * log(best_σ))
     # and with both relative residuals exactly zero, the ratio `q` is neutral rather than `0 / 0`
     q = ifelse(iszero(d) & iszero(p), one(T), d / p)
     temp = max(min(d, p), min(g, fpe))
