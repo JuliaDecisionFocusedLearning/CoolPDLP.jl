@@ -409,11 +409,9 @@ end
 
 @testset "Backend support for host callbacks" begin
     @test REACTANT_EXT.host_callbacks_supported() isa Bool
-    # the fallback keeps a compiled solve working on backends that cannot run a callback: it
-    # reads the clock once, while tracing, and says so
-    frozen = @test_logs (:warn,) match_mode = :any REACTANT_EXT.frozen_clock()
-    @test frozen isa Float64
-    @test frozen > 0
+    # the fallback keeps a compiled solve working on backends that cannot run a callback, and
+    # says that the time limit is off
+    @test_logs (:warn,) match_mode = :any REACTANT_EXT.warn_no_time_limit()
 end
 
 @testset "Host callback only with a finite time limit" begin
@@ -467,10 +465,10 @@ else
         compiled_solve! = @compile CoolPDLP.solve!(state_r, milp_r, algo_r)
         # compilation happens after `initialize`, and counts against the time limit like any other
         # elapsed time, so restart the clock now that it is over
-        state_r.stats.starting_time = to_rarray(time(); track_numbers = true)
+        state_r.stats.starting_time = time()
         compiled_solve!(state_r, milp_r, algo_r)
 
-        elapsed = unwrap(state_r.stats.time_elapsed)
+        elapsed = state_r.stats.time_elapsed
         passes = unwrap(state_r.stats.kkt_passes)
 
         @testset "The clock advances inside the compiled loop" begin
@@ -484,6 +482,259 @@ else
             @test passes < max_kkt_passes
             @test termination_status(state_r.stats) == MOI.TIME_LIMIT
         end
+
+        @testset "A solve compiled on one state reads the clock of the state it runs on" begin
+            # the starting time is not captured while tracing: the callback gets it as an argument
+            milp_b, sol_b = preprocess(milp0, sol0, algo)
+            state_b = to_rarray(initialize(milp_b, sol_b, algo; starting_time = time()); track_numbers = true)
+            elapsed_a = state_r.stats.time_elapsed
+            state_b.stats.starting_time = time()
+            compiled_solve!(state_b, milp_r, algo_r)
+            passes_b = unwrap(state_b.stats.kkt_passes)
+            @test state_b.stats.time_elapsed >= time_limit
+            @test passes_b < max_kkt_passes
+            @test termination_status(state_b.stats) == MOI.TIME_LIMIT
+            # and the clock of the state used for compilation is left alone
+            @test state_r.stats.time_elapsed == elapsed_a
+        end
+    end
+end
+
+# `solve!` on arrays that already live on a Reactant device, without `@compile`, launches compiled
+# chunks of checks and enforces the time limit on the host, so it needs no host callback
+@testset verbose = true "Host-driven solve" begin
+    @testset "$A agrees with the plain loop" for A in (PDHG, PDLP)
+        algo = CoolPDLP.Algorithm{A}(
+            Float64,
+            Int64,
+            Matrix;
+            backend = nothing,
+            termination_reltol = 1.0e-4,
+            max_kkt_passes = 3000,
+            time_limit = Inf,
+            check_every = 50,
+            record_error_history = false,
+            show_progress = false,
+        )
+        milp, sol = preprocess(milp0, sol0, algo)
+        state = initialize(milp, sol, algo; starting_time = time())
+        solve!(state, milp, algo)
+        milp_c, sol_c = preprocess(milp0, sol0, algo)
+        state_c = initialize(milp_c, sol_c, algo; starting_time = time())
+        state_r = to_rarray(state_c; track_numbers = true)
+        solve!(state_r, to_rarray(milp_c; track_numbers = true), to_rarray(algo; track_numbers = true))
+        @test unwrap(state_r.stats.kkt_passes) == state.stats.kkt_passes
+        @test termination_status(state_r.stats) == termination_status(state.stats)
+        @test unwrap(state_r.sol.x) ≈ state.sol.x rtol = 1.0e-6
+        @test state_r.stats.time_elapsed > 0
+    end
+
+    @testset "The time limit is enforced on every backend" begin
+        time_limit = 0.5
+        max_kkt_passes = 10^8
+        algo = PDLP(
+            Float64,
+            Int64,
+            Matrix;
+            backend = nothing,
+            termination_reltol = 1.0e-12,
+            time_limit,
+            max_kkt_passes,
+            check_every = 50,
+            record_error_history = false,
+            show_progress = false,
+        )
+        args() = begin
+            milp, sol = preprocess(milp0, sol0, algo)
+            state = initialize(milp, sol, algo; starting_time = time())
+            to_rarray(state; track_numbers = true), to_rarray(milp; track_numbers = true),
+                to_rarray(algo; track_numbers = true)
+        end
+        solve!(args()...)  # compiles the launches, whose time counts against the limit
+        state_r, milp_r, algo_r = args()
+        solve!(state_r, milp_r, algo_r)
+        @test state_r.stats.time_elapsed >= time_limit
+        @test unwrap(state_r.stats.kkt_passes) < max_kkt_passes
+        @test termination_status(state_r.stats) == MOI.TIME_LIMIT
+    end
+end
+
+# Some accelerators (Metal, TPU) cannot hold a `Float64`: a `Float32` solve without a time limit
+# must not put any on the device, neither in a host-driven launch nor in a whole compiled solve
+@testset "No Float64 on the device in a Float32 solve" begin
+    algo = PDLP(
+        Float32,
+        Int32,
+        Matrix;
+        backend = nothing,
+        time_limit = Inf,
+        check_every = 50,
+        record_error_history = false,
+        show_progress = false,
+    )
+    milp, sol = preprocess(milp0, sol0, algo)
+    state_r = to_rarray(initialize(milp, sol, algo; starting_time = time()); track_numbers = true)
+    milp_r = to_rarray(milp; track_numbers = true)
+    algo_r = to_rarray(algo; track_numbers = true)
+    launch_algo = REACTANT_EXT.launch_parameters(algo_r)
+    max_passes = Reactant.ConcreteRNumber(Int32(5))
+    hlo_launch = string(@code_hlo CoolPDLP.run_checks!(state_r, milp_r, launch_algo, max_passes))
+    hlo_solve = string(@code_hlo solve!(state_r, milp_r, algo_r))
+    @test !occursin("f64", hlo_launch)
+    @test !occursin("f64", hlo_solve)
+    # nor a host callback, which an infinite time limit does not need
+    @test !occursin("custom_call", hlo_launch)
+    @test !occursin("custom_call", hlo_solve)
+end
+
+@testset "Adaptive number of checks per launch" begin
+    next = REACTANT_EXT.next_checks_per_launch
+    target = REACTANT_EXT.TARGET_LAUNCH_SECONDS[]
+    # grows at most twofold per launch, towards launches of the target length
+    @test next(1, target / 100, Inf) == 2
+    @test next(64, target / 1000, Inf) == 128
+    @test next(10, target, Inf) == 10
+    # shrinks right away when launches are too long, down to one check
+    @test next(100, 10target, Inf) == 10
+    @test next(5, 100target, Inf) == 1
+    # launches no longer than half of the time left
+    @test next(100, 100 * 1.0e-4, 0.002) == 10
+    @test next(1, 1.0e-9, Inf) == 2
+    @test next(REACTANT_EXT.MAX_CHECKS_PER_LAUNCH, 0.0, Inf) == REACTANT_EXT.MAX_CHECKS_PER_LAUNCH
+end
+
+@testset "Host-driven solves of problems with the same types but other sizes" begin
+    # array sizes are not part of the types, but each compiled launch is specific to them
+    algo = PDLP(
+        Float64,
+        Int32,
+        Matrix;
+        backend = nothing,
+        max_kkt_passes = 500,
+        time_limit = Inf,
+        check_every = 50,
+        record_error_history = false,
+        show_progress = false,
+    )
+    for milp_init in (milp0, CoolPDLP.random_milp_and_sol(StableRNG(1), 7, 9, 0.5)[1])
+        milp, sol = preprocess(milp_init, PrimalDualSolution(milp_init), algo)
+        state_c = initialize(milp, sol, algo; starting_time = time())
+        state_r = to_rarray(state_c; track_numbers = true)
+        solve!(state_r, to_rarray(milp; track_numbers = true), to_rarray(algo; track_numbers = true))
+        @test length(unwrap(state_r.sol.x)) == size(milp.A, 2)
+        @test termination_status(state_r.stats) != MOI.OPTIMIZE_NOT_CALLED
+    end
+end
+
+@testset "The launch cache is bounded" begin
+    old = REACTANT_EXT.LAUNCH_CACHE_LIMIT[]
+    saved = copy(REACTANT_EXT.LAUNCH_CACHE), copy(REACTANT_EXT.LAUNCH_CACHE_ORDER)
+    try
+        REACTANT_EXT.LAUNCH_CACHE_LIMIT[] = 2
+        compiled = Int[]
+        get(k) = REACTANT_EXT.cached_launch!(() -> (push!(compiled, k); 10k), (:test, k))
+        @test get(1) == 10
+        @test get(2) == 20
+        @test get(1) == 10  # hit, now most recent
+        @test get(3) == 30  # evicts 2
+        @test compiled == [1, 2, 3]
+        @test haskey(REACTANT_EXT.LAUNCH_CACHE, (:test, 1)) && !haskey(REACTANT_EXT.LAUNCH_CACHE, (:test, 2))
+        @test length(REACTANT_EXT.LAUNCH_CACHE) <= 2
+    finally
+        REACTANT_EXT.LAUNCH_CACHE_LIMIT[] = old
+        merge!(empty!(REACTANT_EXT.LAUNCH_CACHE), saved[1])
+        append!(empty!(REACTANT_EXT.LAUNCH_CACHE_ORDER), saved[2])
+    end
+end
+
+"State, problem and algorithm of a small solve, converted for Reactant."
+function reactant_arguments(algo; algo_r = to_rarray(algo; track_numbers = true))
+    milp, sol = preprocess(milp0, sol0, algo)
+    state = initialize(milp, sol, algo; starting_time = time())
+    return to_rarray(state; track_numbers = true), to_rarray(milp; track_numbers = true), algo_r
+end
+
+small_algo(; kwargs...) = PDLP(
+    Float64, Int64, Matrix;
+    backend = nothing, max_kkt_passes = 3000, check_every = 50, kwargs...
+)
+
+@testset "Launch cache key" begin
+    key = REACTANT_EXT.launch_key
+    x, y = to_rarray(ones(3)), to_rarray(zeros(3))
+    dev = Reactant.XLA.device(x)
+    @test REACTANT_EXT.placement(x) in ((dev,), dev)
+    # the same shapes on the same device give the same key, so the cache is hit
+    @test isequal(key(((; x, y),)), key(((; x = y, y = x),)))
+    @test !isequal(key(((; x, y),)), key(((; x = to_rarray(ones(4)), y),)))
+    # an array used twice is traced once
+    @test !isequal(key(((; x, y),)), key(((; x, y = x),)))
+    # so are plain numbers baked in, unlike traced ones
+    @test !isequal(key((small_algo(),)), key((small_algo(; termination_reltol = 1.0e-8),)))
+    traced(; kwargs...) = to_rarray(small_algo(; kwargs...); track_numbers = true)
+    @test isequal(key((traced(),)), key((traced(; termination_reltol = 1.0e-8),)))
+    # the error history is traced entry by entry
+    @test !isequal(key(([(x, 1)],)), key(([(x, 1), (y, 1)],)))
+    # and the configuration of the compiler changes the program
+    key_high = Reactant.with_config(; dot_general_precision = Reactant.PrecisionConfig.HIGHEST) do
+        key((x,))
+    end
+    @test !isequal(key((x,)), key_high)
+end
+
+@testset "Host-driven solves with different plain tolerances" begin
+    # an algorithm that was not converted has its parameters baked into the compiled launch
+    passes = map((1.0e-1, 1.0e-4)) do termination_reltol
+        algo = small_algo(; termination_reltol)
+        milp, sol = preprocess(milp0, sol0, algo)
+        state = initialize(milp, sol, algo; starting_time = time())
+        solve!(state, milp, algo)
+        state_r, milp_r, _ = reactant_arguments(algo)
+        solve!(state_r, milp_r, algo)
+        @test unwrap(state_r.stats.kkt_passes) == state.stats.kkt_passes
+        @test termination_status(state_r.stats) == termination_status(state.stats)
+        state.stats.kkt_passes
+    end
+    @test passes[1] < passes[2]
+end
+
+@testset "Every converted state has its own clock" begin
+    algo = small_algo(; max_kkt_passes = 100)
+    milp, sol = preprocess(milp0, sol0, algo)
+    state = initialize(milp, sol, algo; starting_time = 100.0)
+    @test state.stats.starting_time == 100.0
+    a, b = to_rarray(state; track_numbers = true), to_rarray(state; track_numbers = true)
+    a.stats.starting_time = 5.0
+    a.stats.time_elapsed = 2.5
+    @test a.stats.starting_time == 5.0
+    @test a.stats.time_elapsed == 2.5
+    @test b.stats.starting_time == state.stats.starting_time == 100.0
+    @test b.stats.time_elapsed == state.stats.time_elapsed == 0.0
+    c = deepcopy(a)
+    c.stats.starting_time = 6.0
+    @test a.stats.starting_time == 5.0
+end
+
+@testset "The state returned by a compiled solve has the times of the solve" begin
+    algo = small_algo(; max_kkt_passes = 100)
+    state_r, milp_r, algo_r = reactant_arguments(algo)
+    compiled_solve! = @compile solve!(state_r, milp_r, algo_r)
+    state_r.stats.starting_time = 222.0
+    state_r.stats.time_elapsed = 7.0
+    out = compiled_solve!(state_r, milp_r, algo_r)
+    @test unwrap(out.stats.kkt_passes) == 100
+    @test out.stats.starting_time == 222.0
+    # an infinite time limit does not read the clock
+    @test out.stats.time_elapsed == 7.0
+end
+
+# the callback itself, which only runs inside a compiled solve on some platforms
+@testset "The time limit callback writes the elapsed time" begin
+    out = zeros(Int64, 1)
+    start = CoolPDLP.to_nanoseconds(time() - 10)
+    for input in (start, fill(start))
+        REACTANT_EXT.write_time_elapsed!(out, input)
+        @test 10 <= CoolPDLP.to_seconds(only(out)) < 20
     end
 end
 

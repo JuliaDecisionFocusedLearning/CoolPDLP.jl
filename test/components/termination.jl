@@ -173,6 +173,22 @@ end
     end
 end
 
+@testset "Times in seconds and nanoseconds" begin
+    @test CoolPDLP.to_nanoseconds(1.5) === 1_500_000_000
+    @test CoolPDLP.to_nanoseconds(1.5f0) === 1_500_000_000
+    @test CoolPDLP.to_nanoseconds(Inf) === typemax(Int64)
+    @test CoolPDLP.to_seconds(1_500_000_000) === 1.5
+    err = CoolPDLP.KKTErrors(; primal = 0.0, primal_scale = 1.0, dual = 0.0, dual_scale = 1.0, gap = 0.0, gap_scale = 1.0)
+    stats = CoolPDLP.ConvergenceStats(err; starting_time = time() - 10)
+    @test !CoolPDLP.check_time_limit!(stats, Inf)
+    @test !CoolPDLP.check_time_limit!(stats, 1000)
+    @test CoolPDLP.check_time_limit!(stats, 5.0f0)
+    @test 10 <= stats.time_elapsed < 20
+    stats.time_elapsed = 3
+    @test stats.time_elapsed === 3.0
+    @test stats.time_elapsed_ns === 3_000_000_000
+end
+
 @testset "Absolute and relative tolerances" begin
     using CoolPDLP: KKTErrors, TerminationParameters, ConvergenceStats, set_termination_status!!
     # raw norms ‖b‖ = 99, ‖c‖ = 9, |pobj| + |dobj| = 0: the stored scales are `1 + norm`
@@ -183,7 +199,7 @@ end
     function converged(; termination_reltol, termination_abstol = termination_reltol)
         params = TerminationParameters(; termination_reltol, termination_abstol, max_kkt_passes = 10^9)
         stats = ConvergenceStats(copy(err))
-        stop = set_termination_status!!(stats, 0.0, params, Inf)
+        stop = set_termination_status!!(stats, 0.0, params, false)
         @test stop == (termination_status(stats) == MOI.OPTIMAL)
         return stop
     end
@@ -224,9 +240,9 @@ end
             max_kkt_passes = 10^9,
         )
         # one instance is not converged yet, so the batch goes on
-        @test !set_termination_status!!(stats, dest, params, Inf)
+        @test !set_termination_status!!(stats, dest, params, false)
         errb.primal[1] = 0.1
-        @test set_termination_status!!(stats, dest, params, Inf)
+        @test set_termination_status!!(stats, dest, params, false)
     end
 end
 

@@ -1,31 +1,45 @@
 """
     current_time()
 
-Return the current time in seconds, like `Base.time()`.
+Return the current host time in seconds, like `Base.time()`.
 
-This indirection exists for Reactant. `time()` is an ordinary Julia call, so tracing it folds
-its trace-time value into the compiled program as a constant: the elapsed time would never
-advance inside a compiled solve loop and the time limit could never fire. The `Reactant`
-extension overlays this method with a host callback, which is re-evaluated at every iteration
-of the compiled loop.
+It is only ever called on the host: inside a Reactant-compiled solve, the clock is read by the
+host callback behind [`check_time_limit!`](@ref) instead.
 """
 current_time() = time()
 
 """
-    update_time_elapsed!(stats, time_limit)
+    to_nanoseconds(seconds)
 
-Set `stats.time_elapsed` to the time elapsed since `stats.starting_time`.
-
-Inside a Reactant compilation context, do nothing when `time_limit` is infinite. Reading the
-clock there costs a host callback at every termination check, and the Reactant extension
-traces the time limit (in [`GenericParameters`](@ref)) as a constant, so without one the
-callback is never emitted. The elapsed time of such a compiled solve is then left at its
-initial value.
+Convert a time in seconds to an integer number of nanoseconds, the unit in which
+[`ConvergenceStats`](@ref) stores times. A time too long for an `Int64` (292 years), in particular
+an infinite one, becomes `typemax(Int64)`.
 """
-function update_time_elapsed!(stats, time_limit)
-    within_compile() && isinf(time_limit) && return nothing
-    stats.time_elapsed = current_time() - stats.starting_time
-    return nothing
+function to_nanoseconds(seconds::Number)
+    ns = 1.0e9 * Float64(seconds)
+    return ns < Float64(typemax(Int64)) ? round(Int64, ns) : typemax(Int64)
+end
+
+"""
+    to_seconds(nanoseconds)
+
+Inverse of [`to_nanoseconds`](@ref). Only call this outside a compilation context.
+"""
+to_seconds(nanoseconds::Number) = Int64(nanoseconds) / 1.0e9
+
+"""
+    check_time_limit!(stats, time_limit)
+
+Update the elapsed time in `stats` and return whether it has reached `time_limit` (in seconds),
+which lives in [`GenericParameters`](@ref).
+
+The Reactant extension overlays this, so that inside a compiled solve the clock is read by a host
+callback. With an infinite `time_limit`, the compiled program does not read the clock at all, and
+the elapsed time keeps its initial value.
+"""
+function check_time_limit!(stats, time_limit::Number)
+    stats.time_elapsed_ns = to_nanoseconds(current_time()) - stats.starting_time_ns
+    return stats.time_elapsed_ns >= to_nanoseconds(time_limit)
 end
 
 """
@@ -88,17 +102,21 @@ end
 """
     ConvergenceStats
 
+Times are stored as integers, in nanoseconds: Reactant traces them like the other numbers, and
+some accelerators (Metal, TPU) cannot hold a `Float64`. The properties `starting_time` and
+`time_elapsed` give them in seconds.
+
 # Fields
 
 $(TYPEDFIELDS)
 """
-mutable struct ConvergenceStats{T <: BatchedNumber, F <: Number, I <: Number, S <: Number, X}
+mutable struct ConvergenceStats{T <: BatchedNumber, N <: Number, I <: Number, S <: Number, X}
     "current KKT error"
     err::KKTErrors{T}
-    "time at which the algorithm started, in seconds"
-    starting_time::F
-    "time elapsed since the algorithm started, in seconds"
-    time_elapsed::F
+    "time at which the algorithm started, in nanoseconds"
+    starting_time_ns::N
+    "time elapsed since the algorithm started, in nanoseconds"
+    time_elapsed_ns::N
     "number of multiplications by both the KKT matrix and its transpose"
     kkt_passes::I
     "integer code of the termination status (should be that of `MOI.OPTIMIZE_NOT_CALLED` until the algorithm actually terminates), read with [`termination_status`](@ref)"
@@ -118,17 +136,46 @@ function ConvergenceStats(
         error_history = [(kkt_passes, copy(err))],
         algorithm::X = nothing,
     ) where {T, I, S, X}
-    F = Base.promote_type(typeof(starting_time), typeof(time_elapsed))
-    return ConvergenceStats{T, F, I, S, X}(
+    return ConvergenceStats(
         err,
-        starting_time,
-        time_elapsed,
+        to_nanoseconds(starting_time),
+        to_nanoseconds(time_elapsed),
         kkt_passes,
         termination_status_code,
         error_history,
         algorithm,
     )
 end
+
+"""
+    number_like(old, x)
+
+Convert `x` to the type of `old`, which it is about to replace. The Reactant extension also puts it
+on the device of `old`.
+"""
+number_like(old::Number, x::Number) = convert(typeof(old), x)
+
+function Base.getproperty(stats::ConvergenceStats, name::Symbol)
+    if name === :starting_time
+        return to_seconds(getfield(stats, :starting_time_ns))
+    elseif name === :time_elapsed
+        return to_seconds(getfield(stats, :time_elapsed_ns))
+    else
+        return getfield(stats, name)
+    end
+end
+
+function Base.setproperty!(stats::ConvergenceStats, name::Symbol, x)
+    if name === :starting_time
+        return setfield!(stats, :starting_time_ns, number_like(stats.starting_time_ns, to_nanoseconds(x)))
+    elseif name === :time_elapsed
+        return setfield!(stats, :time_elapsed_ns, number_like(stats.time_elapsed_ns, to_nanoseconds(x)))
+    else
+        return setfield!(stats, name, convert(fieldtype(typeof(stats), name), x))
+    end
+end
+
+Base.propertynames(::ConvergenceStats) = (fieldnames(ConvergenceStats)..., :starting_time, :time_elapsed)
 
 """
     status_code(status)
@@ -156,13 +203,13 @@ end
 
 function instance(stats::ConvergenceStats, i::Int)
     return ConvergenceStats(
-        instance(stats.err, i);
-        starting_time = stats.starting_time,
-        time_elapsed = stats.time_elapsed,
-        kkt_passes = stats.kkt_passes,
-        termination_status_code = stats.termination_status_code,
-        error_history = [(passes, instance(err, i)) for (passes, err) in stats.error_history],
-        algorithm = instance(stats.algorithm, i),
+        instance(stats.err, i),
+        stats.starting_time_ns,
+        stats.time_elapsed_ns,
+        stats.kkt_passes,
+        stats.termination_status_code,
+        [(passes, instance(err, i)) for (passes, err) in stats.error_history],
+        instance(stats.algorithm, i),
     )
 end
 
@@ -180,13 +227,13 @@ function Base.show(io::IO, stats::ConvergenceStats)
 end
 
 """
-    set_termination_status!!(stats, dest, params, time_limit)
+    set_termination_status!!(stats, dest, params, is_time_limit)
 
 Decide how the algorithm terminates, using `dest` as scratch space for the margins computed by
 [`termination_margin!!`](@ref).
 
-The time limit is passed separately from the other termination parameters `params`, because it
-lives in [`GenericParameters`](@ref).
+Whether the time limit is reached comes from [`check_time_limit!`](@ref), since the limit lives
+in [`GenericParameters`](@ref) and, inside a compiled solve, the clock is read on the host.
 
 Set `stats.termination_status_code` and return whether the algorithm should stop.
 
@@ -200,12 +247,11 @@ function set_termination_status!!(
         stats::ConvergenceStats,
         dest::BatchedNumber,
         params::TerminationParameters,
-        time_limit::Number
+        is_time_limit
     )
-    (; err, time_elapsed, kkt_passes) = stats
+    (; err, kkt_passes) = stats
     (; max_kkt_passes) = params
     is_optimal = batched_all(<=(0), termination_margin!!(dest, err, params))
-    is_time_limit = time_elapsed >= time_limit
     is_iteration_limit = kkt_passes >= max_kkt_passes
     # nested `ifelse` instead of `if`/`elseif`: it is a plain (traceable) computation, and it
     # states the priority between simultaneous criteria in one place
