@@ -191,7 +191,7 @@ function Base.show(
           - $(nbvar_int(milp)) integer
         - constraints: $(nbcons(milp))"""
     )
-    if ndims(milp.lc) == 1
+    if !has_batched_constraint_bounds(milp)
         print(io, "\n  - $(nbcons_ineq(milp)) inequalities")
         print(io, "\n  - $(nbcons_eq(milp)) equalities")
     end
@@ -232,6 +232,8 @@ Return the number of constraints in `milp`, not including variable bounds or int
 """
 nbcons(milp::MILP) = size(milp.A, 1)
 
+has_batched_constraint_bounds(milp::MILP) = ndims(milp.lc) > 1 || ndims(milp.uc) > 1
+
 """
     nbcons_eq(milp)
 
@@ -240,7 +242,7 @@ Return the number of equality constraints in `milp`.
 Throw an `ArgumentError` if the constraint bounds of `milp` are batched, since the number may then differ from one instance to the next.
 """
 function nbcons_eq(milp::MILP)
-    if ndims(milp.lc) > 1
+    if has_batched_constraint_bounds(milp)
         throw(
             ArgumentError(
                 "Cannot count equality constraints with batched constraint bounds, pick a single instance first"

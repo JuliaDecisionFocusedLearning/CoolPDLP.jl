@@ -122,9 +122,17 @@ end
     @test nbcons_eq(milp) == nbcons_eq(milp_obj) == 2
     @test nbcons_ineq(milp) == nbcons_ineq(milp_obj) == 2
     # the split between equalities and inequalities may vary across a batch
-    @test_throws ArgumentError nbcons_eq(milp_cons)
-    @test_throws ArgumentError nbcons_ineq(milp_cons)
-    @test !occursin("equalities", string(milp_cons))
+    upper = repeat(uc, 1, nbatch)
+    upper[1, 2] = 3.0
+    milp_upper = MILP(; c, lv, uv, A, lc, uc = upper)
+    milp_lower = MILP(; c, lv, uv, A, lc = repeat(lc, 1, nbatch), uc)
+    for batch in (milp_cons, milp_lower, milp_upper)
+        @test_throws ArgumentError nbcons_eq(batch)
+        @test_throws ArgumentError nbcons_ineq(batch)
+        @test !occursin("equalities", string(batch))
+    end
+    @test nbcons_eq(instance(milp_upper, 1)) == 2
+    @test nbcons_eq(instance(milp_upper, 2)) == 1
     @test occursin("2 equalities", string(milp_obj))
 end
 
