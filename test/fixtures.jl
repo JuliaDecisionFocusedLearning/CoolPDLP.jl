@@ -1,6 +1,6 @@
 using CoolPDLP
 import KernelAbstractions
-import LinearAlgebra
+using LinearAlgebra: LinearAlgebra, mul!
 using Random
 using SparseArrays
 

@@ -197,7 +197,9 @@ function Base.show(
         print(io, "\n  - $(nbcons_ineq(milp)) inequalities")
         print(io, "\n  - $(nbcons_eq(milp)) equalities")
     end
-    print(io, "\n- nonzeros: $(mynnz(milp.A))")
+    if applicable(mynnz, milp.A)
+        print(io, "\n- nonzeros: $(mynnz(milp.A))")
+    end
     if isbatched(milp)
         print(io, "\n- batch size: $(nbinstances(milp))")
     end
