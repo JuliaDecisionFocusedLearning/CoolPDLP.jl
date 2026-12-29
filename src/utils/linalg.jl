@@ -242,8 +242,7 @@ which needs no further product. This is a power step `K Kᵀ ũ` on the best dir
 so every cycle makes progress, whereas `ũ` itself would give back `u₁` for `restart = 1`.
 """
 function spectral_norm(
-        K::AbstractMatrix{<:Number},
-        Kᵀ::AbstractMatrix{<:Number};
+        K, Kᵀ;
         reltol::Number,
         maxiter::Integer,
         restart::Integer = 32,

@@ -285,22 +285,6 @@ end
     end
 end
 
-"""
-    OpaqueOperator
-
-Linear operator wrapping a matrix without being an `AbstractMatrix`, like the sparse types that
-Reactant may trace a matrix into (e.g. `Reactant.CSRMatrix` from
-https://github.com/EnzymeAD/Reactant.jl/pull/3201).
-"""
-struct OpaqueOperator{M}
-    A::M
-end
-Base.size(op::OpaqueOperator, d...) = size(op.A, d...)
-Base.eltype(op::OpaqueOperator) = eltype(op.A)
-KernelAbstractions.get_backend(op::OpaqueOperator) = KernelAbstractions.get_backend(op.A)
-LinearAlgebra.mul!(c, op::OpaqueOperator, b, α::Number, β::Number) = mul!(c, op.A, b, α, β)
-LinearAlgebra.mul!(c, op::OpaqueOperator, b) = mul!(c, op.A, b)
-
 @testset "Constraint matrix that is not an AbstractMatrix" begin
     algo = PDLP(
         Float64,
@@ -318,13 +302,13 @@ LinearAlgebra.mul!(c, op::OpaqueOperator, b) = mul!(c, op.A, b)
     state = initialize(milp, sol, algo; starting_time = time())
     solve!(state, milp, algo)
 
-    # preprocessing and initialization need actual matrices, but the solve itself does not
+    # Preprocess the sparse matrix before wrapping it in an operator.
     milp_copy, sol_copy = preprocess(milp0, sol0, algo)
-    state_copy = initialize(milp_copy, sol_copy, algo; starting_time = time())
     (; c, c0, lv, uv, A, At, lc, uc, D1, D2, int_var) = milp_copy
     milp_opaque = MILP(;
         c, c0, lv, uv, A = OpaqueOperator(A), At = OpaqueOperator(At), lc, uc, D1, D2, int_var
     )
+    state_copy = initialize(milp_opaque, sol_copy, algo; starting_time = time())
     milp_r = to_rarray(milp_opaque; track_numbers = true)
     state_r = to_rarray(state_copy; track_numbers = true)
     algo_r = to_rarray(algo; track_numbers = true)
