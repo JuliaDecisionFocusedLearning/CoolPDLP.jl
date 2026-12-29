@@ -13,8 +13,10 @@ number of instances; see [`isbatched`](@ref) and [`nbinstances`](@ref). The obje
 `c0` is always a single number, shared by the whole batch.
 
 The constraint matrix `A` and its transpose `At` are not required to be `AbstractMatrix`es.
-Preprocessing and initialization need actual matrices, but `solve!` only uses them through
-`size`, `eltype` and `mul!`, so that lazy linear operators are also supported.
+For a lazy operator, supply both `A` and `At` and call [`initialize`](@ref) followed by
+[`solve!`](@ref) on the target backend. They need `size`, `eltype`, `KernelAbstractions.get_backend`
+and `mul!` (including the five-argument form for `At`). The default preprocessing in
+[`solve`](@ref) still requires explicit sparse matrices.
 
 # Constructor
 

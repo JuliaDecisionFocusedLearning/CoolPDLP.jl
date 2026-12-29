@@ -42,3 +42,22 @@ end
     @test params.spectral_norm_maxiter === 500
     @test params.spectral_norm_restart === 32
 end
+
+@testset "Initialize with linear operators" begin
+    A = sparse([1.0 2.0 0.0; 0.0 1.0 1.0])
+    c, lv, uv = [1.0, -1.0, 2.0], zeros(3), ones(3)
+    lc, uc = [1.0, -Inf], [1.0, 0.75]
+    explicit = MILP(; c, lv, uv, A, lc, uc)
+    lazy = MILP(; c, lv, uv, A = OpaqueOperator(A), At = OpaqueOperator(explicit.At), lc, uc)
+    for alg in (PDHG, PDLP)
+        algo = alg(; check_every = 5, max_kkt_passes = 20)
+        init(p) = initialize(p, PrimalDualSolution(p), algo; starting_time = time())
+        state, reference = init(lazy), init(explicit)
+        @test state.step_sizes.η ≈ reference.step_sizes.η
+        @test state.stats.err ≈ reference.stats.err
+        solve!(state, lazy, algo)
+        solve!(reference, explicit, algo)
+        @test state.stats.kkt_passes == reference.stats.kkt_passes
+        @test state.sol ≈ reference.sol
+    end
+end

@@ -1,4 +1,6 @@
 using CoolPDLP
+import KernelAbstractions
+import LinearAlgebra
 using Random
 using SparseArrays
 
@@ -63,3 +65,19 @@ function same_instance(m1::MILP, m2::MILP)
     )
     return as_csc(m1) ≈ as_csc(m2)
 end
+
+"""
+    OpaqueOperator
+
+Linear operator wrapping a matrix without being an `AbstractMatrix`, like the sparse types that
+Reactant may trace a matrix into (e.g. `Reactant.CSRMatrix` from
+https://github.com/EnzymeAD/Reactant.jl/pull/3201).
+"""
+struct OpaqueOperator{M}
+    A::M
+end
+Base.size(op::OpaqueOperator, d...) = size(op.A, d...)
+Base.eltype(op::OpaqueOperator) = eltype(op.A)
+KernelAbstractions.get_backend(op::OpaqueOperator) = KernelAbstractions.get_backend(op.A)
+LinearAlgebra.mul!(c, op::OpaqueOperator, b, α::Number, β::Number) = mul!(c, op.A, b, α, β)
+LinearAlgebra.mul!(c, op::OpaqueOperator, b) = mul!(c, op.A, b)
