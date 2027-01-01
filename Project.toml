@@ -41,7 +41,9 @@ Adapt = "4.4.0"
 Atomix = "1.1.2"
 BangBang = "0.4.9"
 CUDA = "6.0.0"
-DispatchDoctor = "0.4.26"
+# DispatchDoctor 0.4.30 and 0.4.31 make `@kernel` fail inside `@stable`
+# ("deepcopy of Modules not supported"): drop the upper bound once this is fixed upstream.
+DispatchDoctor = "0.4.26 - 0.4.29"
 DocStringExtensions = "0.9.5, 0.10"
 # KernelAbstractions 0.9 and GPUArrays 11 are only allowed for Reactant, which does not support
 # KernelAbstractions 0.10 yet: drop them once https://github.com/EnzymeAD/Reactant.jl/pull/3581
